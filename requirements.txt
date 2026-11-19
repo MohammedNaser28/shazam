@@ -1,0 +1,13 @@
+# GUI
+PySide6
+pyqtgraph
+
+# Numerical operations
+numpy
+
+# Audio loading and conversion
+soundfile
+pydub
+
+# Audio playback
+sounddevice
