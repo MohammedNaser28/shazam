@@ -1,26 +1,49 @@
 import pickle
 import time
+import hashlib
 class HashTable:
-    """Hash table with chaining. Average O(1) insert and lookup."""
+    """Hash table with chaining and a blake2b hash function."""
 
-    def __init__(self, size=1000003):   # prime number
+    def __init__(self, size=2097152):
         self.size = size
         self.buckets = [None] * size
+        self.count = 0
 
     def _hash(self, key):
-        return key % self.size          # division method
+        data = key.to_bytes(16, "big")
+        digest = hashlib.blake2b(data, digest_size=8).digest()
+        return int.from_bytes(digest, "big") % self.size
 
     def insert(self, key, value):
         i = self._hash(key)
         if self.buckets[i] is None:
             self.buckets[i] = []
         self.buckets[i].append((key, value))
+        self.count += 1
 
     def lookup(self, key):
         bucket = self.buckets[self._hash(key)]
         if bucket is None:
             return []
         return [v for k, v in bucket if k == key]
+
+    def stats(self):
+        used = 0
+        collided = 0
+        max_chain = 0
+        for b in self.buckets:
+            if b:
+                used += 1
+                max_chain = max(max_chain, len(b))
+                if len({k for k, _ in b}) > 1:
+                    collided += 1
+        return {
+            "entries": self.count,
+            "load_factor": round(self.count / self.size, 3),
+            "used_buckets": used,
+            "buckets_with_collisions": collided,
+            "max_chain": max_chain,
+        }
 class FingerprintIndex:
     """hash -> [(recitation_id, time_offset), ...]"""
 
