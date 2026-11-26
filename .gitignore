@@ -1,3 +1,6 @@
 .venv/
 *.wav
 *.mp3
+*.pkl
+*.pyc
+__pycache__/
