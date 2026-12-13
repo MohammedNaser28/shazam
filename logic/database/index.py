@@ -4,7 +4,7 @@ import hashlib
 
 
 class HashTable:
-    """Hash table with chaining and a blake2b hash function."""
+    """Hash table with chaining and SHA-256 hash function."""
 
     def __init__(self, size=1024):
         self.size = size
@@ -13,8 +13,8 @@ class HashTable:
         self.max_load_factor = 0.75
 
     def _hash(self, key):
-        data = key.to_bytes(16, "big")
-        digest = hashlib.blake2b(data, digest_size=8).digest()
+        data = str(key).encode("utf-8")
+        digest = hashlib.sha256(data).digest()
         return int.from_bytes(digest, "big") % self.size
 
     def insert(self, key, value):
