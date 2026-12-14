@@ -1,10 +1,5 @@
 import numpy as np
-
-SAMPLE_RATE = 11025
-WINDOW_SIZE = 1024
-HOP_SIZE = 256
-N_BINS = 513
-
+from logic.config import *
 
 def hamming(N):
     if isinstance(N, bool) or not isinstance(N, (int, np.integer)) or N <= 1:
@@ -13,7 +8,7 @@ def hamming(N):
     return 0.54 - 0.46 * np.cos(2.0 * np.pi * n / (N - 1))
 
 
-def _fft(x):
+def _fft(x):W
     n = len(x)
     if n == 1:
         return x.copy()
