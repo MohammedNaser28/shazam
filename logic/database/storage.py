@@ -1,35 +1,65 @@
 import os
 import pickle
+class FingerprintStorage:
+    """Stores and retrieves audio fingerprints using SQLite."""
 
+    def __init__(self, database):
+        self.conn = database.conn
 
-class RecitationDatabase:
-    """Stores info for each recitation file: id, surah name, reciter."""
+    def store_fingerprints(self, recitation_id, fingerprints):
+        cursor = self.conn.cursor()
 
-    def __init__(self):
-        self.recitations = {}    # id -> info
-        self.next_id = 0
+        data = []
 
-    def add_recitation(self, filename):
-        name = os.path.splitext(os.path.basename(filename))[0]
-        parts = [p.strip() for p in name.split("_")]
-        recitation_id = self.next_id
-        self.recitations[recitation_id] = {
-            "surah_number": parts[0],
-            "surah_name": "_".join(parts[1:-1]),
-            "reciter": parts[-1],
-            "file": filename,
-        }
-        self.next_id += 1
-        return recitation_id
+        for hash_value, timestamp in fingerprints:
 
-    def get_info(self, recitation_id):
-        return self.recitations.get(recitation_id)
+            if not isinstance(hash_value, int):
+                raise TypeError("Fingerprint hash must be an integer")
 
-    def save(self, path):
-        with open(path, "wb") as f:
-            pickle.dump(self.recitations, f)
+            if not isinstance(timestamp, (int, float)):
+                raise TypeError("Timestamp must be numeric")
 
-    def load(self, path):
-        with open(path, "rb") as f:
-            self.recitations = pickle.load(f)
-        self.next_id = max(self.recitations, default=-1) + 1
+            data.append((
+                str(hash_value),
+                recitation_id,
+                float(timestamp)
+            ))
+
+        cursor.executemany("""
+            INSERT INTO Fingerprints
+            (hash_value, recitation_id, timestamp)
+            VALUES (?, ?, ?)
+        """, data)
+
+        self.conn.commit()
+
+        return len(data)
+
+    def get_fingerprints(self, recitation_id):
+        cursor = self.conn.cursor()
+
+        cursor.execute("""
+            SELECT hash_value, timestamp
+            FROM Fingerprints
+            WHERE recitation_id = ?
+            ORDER BY timestamp
+        """, (recitation_id,))
+
+        return [
+            (int(hash_value), timestamp)
+            for hash_value, timestamp in cursor.fetchall()
+        ]
+
+    def delete_fingerprints(self, recitation_id):
+        cursor = self.conn.cursor()
+
+        cursor.execute("""
+            DELETE FROM Fingerprints
+            WHERE recitation_id = ?
+        """, (recitation_id,))
+
+        deleted_count = cursor.rowcount
+
+        self.conn.commit()
+
+        return deleted_count
