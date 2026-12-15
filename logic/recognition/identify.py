@@ -1,4 +1,3 @@
-"""identify: من ملف صوت (أو samples) لحد MatchResult."""
 import time
 from pathlib import Path
 
