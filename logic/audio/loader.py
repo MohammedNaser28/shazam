@@ -1,13 +1,67 @@
 import os
+import shutil
+import subprocess
+import tempfile
+import wave
 import numpy as np
-from scipy.io import wavfile
-from pydub import AudioSegment
+
+try:
+    from scipy.io import wavfile
+except ImportError:
+    wavfile = None
+
+try:
+    from pydub import AudioSegment
+except ImportError:
+    AudioSegment = None
 
 #
 # file by Akhatab
 #
 
 SUPPORTED_EXTENSIONS = (".wav", ".mp3")
+_EXTRA_FFMPEG_EXTENSIONS = (".m4a", ".flac", ".ogg")
+
+
+def _convert_with_ffmpeg(src_path: str, wav_path: str) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RuntimeError(
+            "Cannot decode non-WAV audio: neither pydub nor ffmpeg is available."
+        )
+    res = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", src_path, "-y", wav_path],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed converting {src_path}: {res.stderr.strip()}")
+
+
+def _read_wav_stdlib(wav_path: str) -> tuple[int, np.ndarray]:
+    with wave.open(wav_path, "rb") as w:
+        n_channels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        sample_rate = w.getframerate()
+        raw = w.readframes(w.getnframes())
+
+    if sampwidth == 1:
+        data = np.frombuffer(raw, dtype=np.uint8)
+    elif sampwidth == 2:
+        data = np.frombuffer(raw, dtype="<i2")
+    elif sampwidth == 3:
+        b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        padded = np.zeros((b.shape[0], 4), dtype=np.uint8)
+        padded[:, 1:4] = b
+        data = padded.view("<i4").ravel() >> 8
+    elif sampwidth == 4:
+        data = np.frombuffer(raw, dtype="<i4")
+    else:
+        raise ValueError(f"Unsupported WAV sample width: {sampwidth} bytes")
+
+    if n_channels > 1:
+        data = data.reshape(-1, n_channels)
+    return int(sample_rate), data
 
 
 def convert_mp3_to_wav(mp3_path: str,  wav_path: str | None = None, wav_dir: str | None = None, overwrite: bool = False,) -> str:
@@ -35,8 +89,11 @@ def convert_mp3_to_wav(mp3_path: str,  wav_path: str | None = None, wav_dir: str
         wav_path = os.path.join(target_dir, base_name)
 
     if overwrite or not os.path.isfile(wav_path):
-        audio = AudioSegment.from_mp3(mp3_path)
-        audio.export(wav_path, format="wav")
+        if AudioSegment is not None:
+            audio = AudioSegment.from_mp3(mp3_path)
+            audio.export(wav_path, format="wav")
+        else:
+            _convert_with_ffmpeg(mp3_path, wav_path)
 
     return wav_path
 
@@ -48,8 +105,17 @@ def load_wav(wav_path: str) -> tuple[int, np.ndarray]:
     if not os.path.isfile(wav_path):
         raise FileNotFoundError(f"WAV file not found: {wav_path}")
 
-    sample_rate, data = wavfile.read(wav_path)
-    return int(sample_rate), data
+    if wavfile is not None:
+        sample_rate, data = wavfile.read(wav_path)
+        return int(sample_rate), data
+
+    try:
+        return _read_wav_stdlib(wav_path)
+    except wave.Error:
+        with tempfile.TemporaryDirectory(prefix="sonar_wav_pcm_") as tmp_dir:
+            pcm_path = os.path.join(tmp_dir, "pcm16.wav")
+            _convert_with_ffmpeg(wav_path, pcm_path)
+            return _read_wav_stdlib(pcm_path)
 
 
 def load_audio(file_path: str,wav_dir: str | None = None,overwrite: bool = False,) -> tuple[int, np.ndarray]:
@@ -67,6 +133,14 @@ def load_audio(file_path: str,wav_dir: str | None = None,overwrite: bool = False
 
     if ext == ".mp3":
         wav_path = convert_mp3_to_wav(file_path, wav_dir=wav_dir, overwrite=overwrite)
+    elif ext in _EXTRA_FFMPEG_EXTENSIONS:
+        base_name = os.path.splitext(os.path.basename(file_path))[0] + ".wav"
+        target_dir = wav_dir if wav_dir is not None else os.path.dirname(file_path)
+        if target_dir:
+            os.makedirs(target_dir, exist_ok=True)
+        wav_path = os.path.join(target_dir, base_name)
+        if overwrite or not os.path.isfile(wav_path):
+            _convert_with_ffmpeg(file_path, wav_path)
     elif ext == ".wav":
         wav_path = file_path
     else:

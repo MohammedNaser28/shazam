@@ -1,13 +1,9 @@
 # GUI
-PySide6
-pyqtgraph
+PySide6>=6.5
 
 # Numerical operations
 numpy
 
-# Audio loading and conversion
+# Audio loading and conversion (backend)
 soundfile
-pydub
-
-# Audio playback
 sounddevice

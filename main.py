@@ -3,10 +3,10 @@ python main.py build data/songs db.sqlite
 python main.py identify clip.wav db.sqlite
 python main.py gui db.sqlite          (needs: pip install PySide6)
 """
-import config
 import argparse
 
-from audio import load_and_preprocess
+from logic import config
+from logic.audio import load_and_preprocess
 from logic.recognition.pipeline import build_database, load_database
 from logic.recognition.identify import identify
 
@@ -33,8 +33,8 @@ def cmd_identify(args):
 
 
 def cmd_gui(args):
-    from gui.app import run               # الاستيراد هنا عشان الـ CLI ما يحتاجش PySide6
-    run(args.db_path)
+    from gui.app import run
+    run(db_path=args.db_path)
 
 
 def main():

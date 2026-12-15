@@ -1,6 +1,8 @@
 import sqlite3
 import os
 
+SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
+
 
 class RecitationDatabase:
 
@@ -11,29 +13,9 @@ class RecitationDatabase:
 
     # CREATE
     def create_tables(self):
-        cursor = self.conn.cursor()
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS Recitations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                surah_number INTEGER NOT NULL,
-                surah_name TEXT NOT NULL,
-                reciter TEXT NOT NULL,
-                file_path TEXT NOT NULL UNIQUE
-            )
-        """)
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS Fingerprints (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                hash_value TEXT NOT NULL,
-                recitation_id INTEGER NOT NULL,
-                timestamp REAL,
-                FOREIGN KEY (recitation_id)
-                REFERENCES Recitations(id)
-            )
-        """)
-
+        with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
+            schema_sql = f.read()
+        self.conn.executescript(schema_sql)
         self.conn.commit()
 
     # UPDATE

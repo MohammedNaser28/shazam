@@ -3,4 +3,7 @@
 *.mp3
 *.pkl
 *.pyc
+*.sqlite
+*.sqlite3
+*.db
 __pycache__/
