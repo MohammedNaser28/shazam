@@ -3,8 +3,10 @@ python main.py build data/songs db.sqlite
 python main.py identify clip.wav db.sqlite
 python main.py gui db.sqlite          (needs: pip install PySide6)
 """
+import config
 import argparse
 
+from audio import load_and_preprocess
 from logic.recognition.pipeline import build_database, load_database
 from logic.recognition.identify import identify
 

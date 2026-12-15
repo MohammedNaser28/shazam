@@ -1,3 +1,8 @@
+# Paths
+SONGS_DIR = "songs"
+CONVERTED_WAV_DIR = "converted_wavs"
+DB_PATH = "fingerprints.pkl"
+
 
 SAMPLE_RATE = 11025
 WINDOW_SIZE = 1024
