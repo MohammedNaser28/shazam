@@ -1,7 +1,4 @@
-"""
-كل الـ imports بتاعة زملائك في مكان واحد.
-بنجرّب الأسماء النهائية بتاعتهم الأول. ولو لسه مش موجودة، بنستعمل bridge.py (ملف مؤقت على جهاز Member 5 بس).
-"""
+
 from ..dsp import stft                                                     # Member 2
 
 _MISSING = ("{what} is not available yet: waiting for the final code from {who}. "
