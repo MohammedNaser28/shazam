@@ -1,6 +1,7 @@
 """
 python main.py build data/songs db.sqlite
 python main.py identify clip.wav db.sqlite
+python main.py gui db.sqlite          (needs: pip install PySide6)
 """
 import argparse
 
@@ -29,12 +30,19 @@ def cmd_identify(args):
     print(f"Avg hash lookup time:   {r.avg_hash_lookup_seconds:.8f} s")
 
 
+def cmd_gui(args):
+    from gui.app import run               # الاستيراد هنا عشان الـ CLI ما يحتاجش PySide6
+    run(args.db_path)
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
 
     b = sub.add_parser("build");    b.add_argument("songs_folder"); b.add_argument("db_path"); b.set_defaults(func=cmd_build)
     i = sub.add_parser("identify"); i.add_argument("clip");         i.add_argument("db_path"); i.set_defaults(func=cmd_identify)
+
+    g = sub.add_parser("gui");      g.add_argument("db_path", nargs="?", default="db.sqlite"); g.set_defaults(func=cmd_gui)
 
     args = parser.parse_args()
     try:
