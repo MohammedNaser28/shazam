@@ -1,4 +1,3 @@
-"""build_database / load_database / run_evaluation."""
 import os
 import random
 
@@ -18,7 +17,6 @@ def build_database(songs_folder, db_path, progress=None):
         samples = load_audio(path)
         fingerprints = fingerprint_spectrogram(stft(samples))
 
-        # TODO(Member 4): اضبطي السطرين دول على توقيع add_track / add_fingerprints الحقيقي
         track_id = database.add_track(path)
         database.add_fingerprints(track_id, fingerprints)
 
@@ -35,12 +33,11 @@ def load_database(db_path):
 
 def add_noise(samples, snr_db, rng):
     signal_power = np.mean(samples ** 2)
-    noise_power = signal_power / (10 ** (snr_db / 10))      # SNR أقل = ضوضاء أعلى
+    noise_power = signal_power / (10 ** (snr_db / 10))     
     return samples + rng.normal(0.0, np.sqrt(noise_power), len(samples))
 
 
 def run_evaluation(index, database, tracks, n_clips=100, noise_levels=(None, 20, 10, 5, 0), seed=0):
-    """tracks: dict track_id -> samples.   بترجع list فيها صف لكل مستوى ضوضاء."""
     rng = np.random.default_rng(seed)
     py_rng = random.Random(seed)
     ids = sorted(tracks)
@@ -48,7 +45,7 @@ def run_evaluation(index, database, tracks, n_clips=100, noise_levels=(None, 20,
 
     stats = {level: dict(correct=0, total=0, q=0.0, m=0.0, l=0.0) for level in noise_levels}
     for i in range(n_clips):
-        level = noise_levels[i % len(noise_levels)]          # توزيع متوازن على المستويات
+        level = noise_levels[i % len(noise_levels)]          
         true_id = py_rng.choice(ids)
         x = tracks[true_id]
         s = py_rng.randrange(0, len(x) - length + 1)
