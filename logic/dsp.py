@@ -8,7 +8,7 @@ def hamming(N):
     return 0.54 - 0.46 * np.cos(2.0 * np.pi * n / (N - 1))
 
 
-def _fft(x):W
+def _fft(x):
     n = len(x)
     if n == 1:
         return x.copy()
