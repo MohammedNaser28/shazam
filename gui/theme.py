@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
 
@@ -23,7 +24,7 @@ SIDE_PADDING = 24
 WINDOW_DEFAULT_SIZE = (1100, 760)
 WINDOW_MIN_SIZE = (760, 600)
 
-_ROOT_DIR = Path(__file__).resolve().parent.parent
+_ROOT_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 ASSETS_DIR = _ROOT_DIR / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"
 QSS_PATH = ASSETS_DIR / "style.qss"

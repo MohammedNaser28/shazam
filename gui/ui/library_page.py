@@ -1,7 +1,9 @@
 """Library page: header, build progress panel, headerless 56px song list, and rebuild notice."""
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, Signal
+from pathlib import Path
+import sys
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -359,19 +361,32 @@ class LibraryPage(QWidget):
         if path:
             self.openLibraryRequested.emit(path)
 
+    @staticmethod
+    def _default_save_db_path() -> str:
+        if not getattr(sys, "frozen", False):
+            return "db.sqlite"
+        base = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
+        data_dir = (Path(base) if base else (Path.home() / ".local" / "share")) / "SonarID"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        return str(data_dir / "db.sqlite")
+
     def _on_build_folder_clicked(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select folder with audio files")
         if not folder:
             return
         db_path, _ = QFileDialog.getSaveFileName(
-            self, "Save library database as", "db.sqlite", "SQLite (*.sqlite *.db)"
+            self, "Save library database as", self._default_save_db_path(), "SQLite (*.sqlite *.db)"
         )
         if db_path:
             self.buildFolderRequested.emit(folder, db_path)
 
     def _on_export_clicked(self) -> None:
+        default_export = "db_export.sql"
+        if getattr(sys, "frozen", False):
+            docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+            default_export = str((Path(docs) if docs else Path.home()) / "db_export.sql")
         out_path, _ = QFileDialog.getSaveFileName(
-            self, "Export library database", "db.export", "Sonar Export (*.export)"
+            self, "Export library database", default_export, "SQL Export (*.sql *.sql.gz)"
         )
         if out_path:
             self.status_label.hide()
@@ -380,12 +395,12 @@ class LibraryPage(QWidget):
 
     def _on_import_clicked(self) -> None:
         export_path, _ = QFileDialog.getOpenFileName(
-            self, "Import library archive", "", "Sonar Export (*.export)"
+            self, "Import library database", "", "SQL Export (*.sql *.sql.gz)"
         )
         if not export_path:
             return
         db_path, _ = QFileDialog.getSaveFileName(
-            self, "Save imported SQLite database as", "db.sqlite", "SQLite (*.sqlite *.db)"
+            self, "Save imported SQLite database as", self._default_save_db_path(), "SQLite (*.sqlite *.db)"
         )
         if db_path:
             self.status_label.hide()

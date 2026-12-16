@@ -7,4 +7,11 @@
 *.sqlite3
 *.db
 *.export
+*.sql.gz
+db_export*.sql
 __pycache__/
+build/
+dist/
+packaging/bin/
+packaging/sonar_id.png
+packaging/sonar_id.ico

@@ -1,7 +1,12 @@
 import sqlite3
 import os
+import sys
 
-SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
+_MEIPASS = getattr(sys, "_MEIPASS", None)
+if _MEIPASS:
+    SCHEMA_PATH = os.path.join(_MEIPASS, "logic", "database", "schema.sql")
+else:
+    SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
 
 
 class RecitationDatabase:

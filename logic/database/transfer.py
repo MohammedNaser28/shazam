@@ -1,176 +1,316 @@
-"""Portable binary export/import for SQLite fingerprint databases.
+"""Plain-SQL export and import for SQLite fingerprint databases.
 
-Only files produced by ``export_database`` are supported: ``import_database``
-executes the ``CREATE TABLE`` and ``CREATE INDEX`` statements stored in the
-export manifest.
+Exports produce a UTF-8 SQL script (optionally gzip-compressed when the path
+ends with ``.gz``) starting with a metadata comment line and followed by
+``sqlite3.Connection.iterdump()`` statements. Imports parse statements one by
+one with ``sqlite3.complete_statement`` and allow only a strict safe subset of
+SQL statements before atomically replacing the target database.
 """
 from __future__ import annotations
 
 import argparse
-import json
+import gzip
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
-import zipfile
-import numpy as np
+import zlib
+from typing import IO
 
-EXPORT_FORMAT = "sonar_id_sqlite_export"
 EXPORT_VERSION = 1
+_HEADER_RE = re.compile(r"^-- fingerprint-db-export-sql v(\d+) tables:(.*)$")
+
+_IDENT_PATTERN = (
+    r'"[^"]*(?:""[^"]*)*"'
+    r"|\[[^\]]*\]"
+    r"|`[^`]*(?:``[^`]*)*`"
+    r"|[A-Za-z_][A-Za-z0-9_$]*"
+)
+_RE_BEGIN = re.compile(r"^BEGIN(?:\s+TRANSACTION)?\s*;?\s*$", re.IGNORECASE)
+_RE_COMMIT = re.compile(r"^COMMIT(?:\s+TRANSACTION)?\s*;?\s*$", re.IGNORECASE)
+_RE_CREATE_TABLE = re.compile(
+    rf"^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({_IDENT_PATTERN})\s*\(",
+    re.IGNORECASE,
+)
+_RE_CREATE_INDEX = re.compile(
+    rf"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?({_IDENT_PATTERN})\s+ON\s+({_IDENT_PATTERN})(?=\s|\()",
+    re.IGNORECASE,
+)
+_RE_INSERT_INTO = re.compile(
+    rf"^INSERT\s+INTO\s+({_IDENT_PATTERN})(?=\s|\()",
+    re.IGNORECASE,
+)
+_RE_SQLITE_SEQ_DELETE = re.compile(
+    r'^DELETE\s+FROM\s+(?:"sqlite_sequence"|sqlite_sequence)\s*;?\s*$',
+    re.IGNORECASE,
+)
+_RE_SQLITE_SEQ_INSERT = re.compile(
+    r'^INSERT\s+INTO\s+(?:"sqlite_sequence"|sqlite_sequence)\s+VALUES\s*\(\s*\'(?:[^\']|\'\')*\'\s*,\s*-?\d+\s*\)\s*;?\s*$',
+    re.IGNORECASE,
+)
 
 
 class TransferError(Exception):
     """Raised when exporting, inspecting, or importing a database fails."""
 
 
+def _is_gzip(path: Path) -> bool:
+    return path.name.lower().endswith(".gz")
+
+
+def _open_text(path: Path, mode: str, use_gzip: bool | None = None) -> IO[str]:
+    gz = _is_gzip(path) if use_gzip is None else use_gzip
+    if gz:
+        return gzip.open(path, mode, encoding="utf-8", newline="")
+    return open(path, mode, encoding="utf-8", newline="")
+
+
 def _quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _encode_column(table: str, col_name: str, values: list[object]) -> tuple[str, dict[str, np.ndarray]]:
-    n = len(values)
-    is_null = np.fromiter((v is None for v in values), dtype=np.bool_, count=n)
-    non_null = [v for v in values if v is not None]
-    if not non_null:
-        return "null", {"null": is_null}
+def _unquote_ident(token: str) -> str:
+    if token.startswith('"') and token.endswith('"'):
+        return token[1:-1].replace('""', '"')
+    if token.startswith("`") and token.endswith("`"):
+        return token[1:-1].replace("``", "`")
+    if token.startswith("[") and token.endswith("]"):
+        return token[1:-1]
+    return token
 
-    has_blob = any(isinstance(v, (bytes, bytearray, memoryview)) for v in non_null)
-    if has_blob:
-        raise TransferError(
-            f"Unsupported BLOB value in table '{table}', column '{col_name}'."
-        )
 
-    has_str = any(isinstance(v, str) for v in non_null)
-    has_num = any(isinstance(v, (int, float)) and not isinstance(v, bool) for v in non_null)
-    has_bool = any(isinstance(v, bool) for v in non_null)
-    if has_str and (has_num or has_bool):
-        raise TransferError(
-            f"Mixed text and numeric values in table '{table}', column '{col_name}'."
-        )
+def _inspect_tables_and_check_blobs(conn: sqlite3.Connection) -> dict[str, int]:
+    """Count rows in user tables and reject any table containing BLOB values."""
+    cur = conn.cursor()
+    tables = cur.execute(
+        "SELECT name, sql FROM sqlite_master "
+        "WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+        "ORDER BY rowid"
+    ).fetchall()
 
-    if has_str:
-        chunks: list[bytes] = []
-        lengths = np.zeros(n, dtype=np.int64)
-        for i, v in enumerate(values):
-            if v is not None:
-                if not isinstance(v, str):
+    counts: dict[str, int] = {}
+    for t_name, t_sql in tables:
+        if not t_sql:
+            raise TransferError(f"Missing CREATE TABLE SQL for '{t_name}'.")
+        q_name = _quote_ident(t_name)
+        col_names = [row[1] for row in cur.execute(f"PRAGMA table_info({q_name})").fetchall()]
+        if not col_names:
+            raise TransferError(f"Table '{t_name}' has no columns.")
+
+        counts[t_name] = int(cur.execute(f"SELECT COUNT(*) FROM {q_name}").fetchone()[0])
+
+        type_exprs = ", ".join(f"typeof({_quote_ident(c)})" for c in col_names)
+        blob_pred = " OR ".join(f"typeof({_quote_ident(c)}) = 'blob'" for c in col_names)
+        blob_row = cur.execute(
+            f"SELECT {type_exprs} FROM {q_name} WHERE {blob_pred} LIMIT 1"
+        ).fetchone()
+        if blob_row is not None:
+            for c_name, col_type in zip(col_names, blob_row):
+                if col_type == "blob":
                     raise TransferError(
-                        f"Unsupported value type {type(v).__name__} in table '{table}', column '{col_name}'."
+                        f"Unsupported BLOB value in table '{t_name}', column '{c_name}'."
                     )
-                encoded = v.encode("utf-8")
-                chunks.append(encoded)
-                lengths[i] = len(encoded)
-        joined = b"".join(chunks)
-        data = np.frombuffer(joined, dtype=np.uint8).copy()
-        return "text", {"null": is_null, "data": data, "lens": lengths}
+    return counts
 
-    if all(isinstance(v, int) and not isinstance(v, bool) for v in non_null):
-        arr = np.zeros(n, dtype=np.int64)
+
+def _format_header(counts: dict[str, int]) -> str:
+    tables_part = " ".join(f"{name}={cnt}" for name, cnt in counts.items())
+    if tables_part:
+        return f"-- fingerprint-db-export-sql v{EXPORT_VERSION} tables: {tables_part}"
+    return f"-- fingerprint-db-export-sql v{EXPORT_VERSION} tables:"
+
+
+def _parse_header(first_line: str) -> dict[str, int]:
+    if first_line == "":
+        raise TransferError("Invalid export file: file is empty.")
+    line = first_line.rstrip("\r\n")
+    match = _HEADER_RE.match(line)
+    if match is None:
+        raise TransferError("Invalid export file: missing SQL export header.")
+
+    version = int(match.group(1))
+    if version != EXPORT_VERSION:
+        raise TransferError(
+            f"Unsupported export version: v{version} (expected v{EXPORT_VERSION})."
+        )
+
+    counts: dict[str, int] = {}
+    raw_tables = match.group(2).strip()
+    if not raw_tables:
+        return counts
+
+    for token in raw_tables.split():
+        name, sep, count_str = token.rpartition("=")
+        if not sep or not name:
+            raise TransferError("Invalid export header: malformed table entry.")
         try:
-            for i, v in enumerate(values):
-                if v is not None:
-                    arr[i] = int(v)
-        except OverflowError as exc:
+            cnt = int(count_str)
+        except ValueError as exc:
             raise TransferError(
-                f"Integer overflow in table '{table}', column '{col_name}': {exc}"
+                f"Invalid export header: bad row count for '{name}'."
             ) from exc
-        return "int", {"null": is_null, "data": arr}
-
-    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in non_null):
-        arr_f = np.zeros(n, dtype=np.float64)
-        for i, v in enumerate(values):
-            if v is not None:
-                arr_f[i] = float(v)
-        return "float", {"null": is_null, "data": arr_f}
-
-    types = sorted({type(v).__name__ for v in non_null})
-    raise TransferError(
-        f"Unsupported column types {types} in table '{table}', column '{col_name}'."
-    )
+        if cnt < 0:
+            raise TransferError(f"Invalid export header: negative row count for '{name}'.")
+        if name in counts:
+            raise TransferError(f"Invalid export header: duplicate table '{name}'.")
+        counts[name] = cnt
+    return counts
 
 
-def _decode_column(
-    kind: str,
-    n: int,
-    npz: np.lib.npyio.NpzFile,
-    key_prefix: str,
-) -> list[object]:
-    null_key = f"{key_prefix}_null"
-    if null_key not in npz:
-        raise TransferError(f"Corrupt export: missing array '{null_key}'.")
-    is_null = np.asarray(npz[null_key], dtype=np.bool_)
-    if len(is_null) != n:
-        raise TransferError(f"Corrupt export: length mismatch in '{null_key}'.")
-
-    if kind == "null" or n == 0:
-        return [None] * n
-
-    data_key = f"{key_prefix}_data"
-    if data_key not in npz:
-        raise TransferError(f"Corrupt export: missing array '{data_key}'.")
-    data = npz[data_key]
-
-    if kind == "int":
-        if len(data) != n:
-            raise TransferError(f"Corrupt export: length mismatch in '{data_key}'.")
-        return [None if is_null[i] else int(data[i]) for i in range(n)]
-
-    if kind == "float":
-        if len(data) != n:
-            raise TransferError(f"Corrupt export: length mismatch in '{data_key}'.")
-        return [None if is_null[i] else float(data[i]) for i in range(n)]
-
-    if kind == "text":
-        lens_key = f"{key_prefix}_lens"
-        if lens_key not in npz:
-            raise TransferError(f"Corrupt export: missing array '{lens_key}'.")
-        lens = np.asarray(npz[lens_key], dtype=np.int64)
-        if len(lens) != n:
-            raise TransferError(f"Corrupt export: length mismatch in '{lens_key}'.")
-        raw = np.asarray(data, dtype=np.uint8).tobytes()
-        expected_total = int(lens.sum())
-        if len(raw) != expected_total:
-            raise TransferError(f"Corrupt export: byte length mismatch in '{data_key}'.")
-        out: list[object] = [None] * n
-        pos = 0
-        for i in range(n):
-            length = int(lens[i])
-            if is_null[i]:
-                pos += length
-                continue
-            out[i] = raw[pos : pos + length].decode("utf-8")
-            pos += length
-        return out
-
-    raise TransferError(f"Unsupported column kind '{kind}' in manifest.")
+def _strip_leading_ws_and_comments(sql: str) -> str:
+    """Remove leading whitespace, ``--`` line comments, and ``/* ... */`` block comments."""
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch.isspace():
+            i += 1
+        elif sql.startswith("--", i):
+            nl = sql.find("\n", i + 2)
+            if nl == -1:
+                return ""
+            i = nl + 1
+        elif sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            if end == -1:
+                raise TransferError("Malformed SQL comment in export file.")
+            i = end + 2
+        else:
+            break
+    return sql[i:]
 
 
-def _read_manifest(npz: np.lib.npyio.NpzFile) -> dict:
-    if "manifest" not in npz:
-        raise TransferError("Invalid export file: missing manifest.")
-    try:
-        raw = np.asarray(npz["manifest"], dtype=np.uint8).tobytes()
-        manifest = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-        raise TransferError(f"Invalid export manifest: {exc}") from exc
+def _split_sql_statements(sql: str) -> list[str]:
+    """Split SQL text on semicolons outside quotes, identifiers, and comments."""
+    statements: list[str] = []
+    n = len(sql)
+    start = 0
+    i = 0
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            while i < n:
+                if sql[i] == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+        elif ch == "[":
+            end = sql.find("]", i + 1)
+            i = n if end == -1 else end + 1
+        elif sql.startswith("--", i):
+            nl = sql.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+        elif sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            if end == -1:
+                raise TransferError("Malformed SQL comment in export file.")
+            i = end + 2
+        elif ch == ";":
+            statements.append(sql[start : i + 1])
+            i += 1
+            start = i
+        else:
+            i += 1
+    tail = sql[start:]
+    if _strip_leading_ws_and_comments(tail):
+        statements.append(tail)
+    return statements
 
-    if not isinstance(manifest, dict):
-        raise TransferError("Invalid export manifest structure.")
-    if manifest.get("format") != EXPORT_FORMAT:
-        raise TransferError(
-            f"Unsupported export format: {manifest.get('format')!r}."
-        )
-    if manifest.get("version") != EXPORT_VERSION:
-        raise TransferError(
-            f"Unsupported export version: {manifest.get('version')!r}."
-        )
-    if not isinstance(manifest.get("tables"), list) or not isinstance(manifest.get("indexes"), list):
-        raise TransferError("Invalid export manifest: missing tables or indexes.")
-    return manifest
+
+def _statement_type(stmt: str) -> str:
+    words = re.findall(r"[A-Za-z_]+", stmt[:80])
+    if not words:
+        return "UNKNOWN"
+    first = words[0].upper()
+    if len(words) > 1 and first in ("CREATE", "DROP", "ATTACH", "DETACH", "DELETE", "ALTER"):
+        return f"{first} {words[1].upper()}"
+    return first
 
 
-def export_database(db_path: str | os.PathLike[str], out_path: str | os.PathLike[str]) -> dict[str, int]:
-    """Export all user tables and indexes from a SQLite file into a compact .npz archive."""
+def _validate_single_statement(stmt: str) -> str | None:
+    """Validate one SQL statement against the import allowlist or raise TransferError."""
+    cleaned = _strip_leading_ws_and_comments(stmt)
+    if not cleaned:
+        return None
+
+    if _RE_BEGIN.match(cleaned) or _RE_COMMIT.match(cleaned):
+        return cleaned
+
+    m_table = _RE_CREATE_TABLE.match(cleaned)
+    if m_table is not None:
+        t_name = _unquote_ident(m_table.group(1))
+        if t_name.lower().startswith("sqlite_"):
+            raise TransferError(
+                f"Disallowed CREATE TABLE targeting internal table '{t_name}'."
+            )
+        return cleaned
+
+    m_idx = _RE_CREATE_INDEX.match(cleaned)
+    if m_idx is not None:
+        idx_name = _unquote_ident(m_idx.group(1))
+        tbl_name = _unquote_ident(m_idx.group(2))
+        if idx_name.lower().startswith("sqlite_") or tbl_name.lower().startswith("sqlite_"):
+            raise TransferError(
+                f"Disallowed CREATE INDEX targeting internal name '{idx_name}' on '{tbl_name}'."
+            )
+        return cleaned
+
+    m_ins = _RE_INSERT_INTO.match(cleaned)
+    if m_ins is not None:
+        t_name = _unquote_ident(m_ins.group(1))
+        if t_name.lower() == "sqlite_sequence":
+            if not _RE_SQLITE_SEQ_INSERT.match(cleaned):
+                raise TransferError(
+                    "Disallowed INSERT statement targeting 'sqlite_sequence'."
+                )
+            return cleaned
+        if t_name.lower().startswith("sqlite_"):
+            raise TransferError(
+                f"Disallowed INSERT INTO internal table '{t_name}'."
+            )
+        return cleaned
+
+    if _RE_SQLITE_SEQ_DELETE.match(cleaned):
+        return cleaned
+
+    stmt_type = _statement_type(cleaned)
+    raise TransferError(f"Disallowed SQL statement '{stmt_type}' in export file.")
+
+
+def _validate_chunk(chunk: str) -> list[str]:
+    """Validate a complete SQL chunk (normally 1 statement) and return allowed statements."""
+    stripped = chunk.strip()
+    if not stripped:
+        return []
+
+    # Fast path for the common single-statement line with no embedded semicolons or comments.
+    if (
+        stripped.endswith(";")
+        and ";" not in stripped[:-1]
+        and not stripped.startswith(("--", "/*"))
+    ):
+        validated = _validate_single_statement(stripped)
+        return [validated] if validated is not None else []
+
+    out: list[str] = []
+    for part in _split_sql_statements(chunk):
+        validated = _validate_single_statement(part)
+        if validated is not None:
+            out.append(validated)
+    return out
+
+
+def export_database(
+    db_path: str | os.PathLike[str],
+    out_path: str | os.PathLike[str],
+) -> dict[str, int]:
+    """Export all user tables and indexes from a SQLite file into a plain SQL script."""
     src_path = Path(db_path)
     if not src_path.is_file():
         raise TransferError(f"Database file not found: {db_path}")
@@ -183,102 +323,48 @@ def export_database(db_path: str | os.PathLike[str], out_path: str | os.PathLike
         tmp_out.unlink()
 
     uri = f"{src_path.resolve().as_uri()}?mode=ro"
-    arrays: dict[str, np.ndarray] = {}
-    tables_meta: list[dict] = []
-    indexes_meta: list[dict] = []
-    counts: dict[str, int] = {}
-
     conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(uri, uri=True)
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT name, sql FROM sqlite_master "
-            "WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-            "ORDER BY rowid"
-        )
-        tables = cur.fetchall()
+        counts = _inspect_tables_and_check_blobs(conn)
+        header = _format_header(counts)
 
-        for t_idx, (t_name, t_sql) in enumerate(tables):
-            if not t_sql:
-                raise TransferError(f"Missing CREATE TABLE SQL for '{t_name}'.")
-            cur.execute(f"PRAGMA table_info({_quote_ident(t_name)})")
-            col_names = [row[1] for row in cur.fetchall()]
-            if not col_names:
-                raise TransferError(f"Table '{t_name}' has no columns.")
+        with _open_text(tmp_out, "wt", use_gzip=_is_gzip(out)) as f:
+            f.write(header)
+            f.write("\n")
+            for stmt in conn.iterdump():
+                if stmt == 'ANALYZE "sqlite_master";':
+                    continue
+                f.write(stmt)
+                f.write("\n")
 
-            cur.execute(f"SELECT * FROM {_quote_ident(t_name)}")
-            rows = cur.fetchall()
-            n_rows = len(rows)
-            counts[t_name] = n_rows
-
-            cols_meta: list[dict[str, str]] = []
-            for c_idx, c_name in enumerate(col_names):
-                col_values = [row[c_idx] for row in rows]
-                kind, col_arrays = _encode_column(t_name, c_name, col_values)
-                prefix = f"t{t_idx}_c{c_idx}"
-                for suffix, arr in col_arrays.items():
-                    arrays[f"{prefix}_{suffix}"] = arr
-                cols_meta.append({"name": c_name, "kind": kind})
-
-            tables_meta.append(
-                {
-                    "name": t_name,
-                    "sql": t_sql,
-                    "row_count": n_rows,
-                    "columns": cols_meta,
-                }
-            )
-
-        cur.execute(
-            "SELECT name, tbl_name, sql FROM sqlite_master "
-            "WHERE type='index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
-            "ORDER BY rowid"
-        )
-        for i_name, tbl_name, i_sql in cur.fetchall():
-            indexes_meta.append({"name": i_name, "table": tbl_name, "sql": i_sql})
+        os.replace(tmp_out, out)
+        return counts
     except TransferError:
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
         raise
-    except sqlite3.Error as exc:
-        raise TransferError(f"Failed reading SQLite database '{db_path}': {exc}") from exc
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        if tmp_out.exists():
+            tmp_out.unlink(missing_ok=True)
+        raise TransferError(f"Failed exporting SQLite database '{db_path}': {exc}") from exc
     finally:
         if conn is not None:
             conn.close()
 
-    manifest = {
-        "format": EXPORT_FORMAT,
-        "version": EXPORT_VERSION,
-        "tables": tables_meta,
-        "indexes": indexes_meta,
-    }
-    arrays["manifest"] = np.frombuffer(
-        json.dumps(manifest, ensure_ascii=False).encode("utf-8"), dtype=np.uint8
-    ).copy()
-
-    try:
-        with open(tmp_out, "wb") as f:
-            np.savez_compressed(f, **arrays)
-        os.replace(tmp_out, out)
-    except Exception as exc:
-        if tmp_out.exists():
-            tmp_out.unlink(missing_ok=True)
-        raise TransferError(f"Failed writing export file '{out_path}': {exc}") from exc
-
-    return counts
-
 
 def info(export_path: str | os.PathLike[str]) -> dict[str, int]:
-    """Read table row counts from an export file without importing it."""
+    """Read table row counts from the first line of a SQL export file."""
     path = Path(export_path)
     if not path.is_file():
         raise TransferError(f"Export file not found: {export_path}")
     try:
-        with np.load(path, allow_pickle=False) as npz:
-            manifest = _read_manifest(npz)
-            return {str(t["name"]): int(t["row_count"]) for t in manifest["tables"]}
+        with _open_text(path, "rt") as f:
+            first_line = f.readline()
+        return _parse_header(first_line)
     except TransferError:
         raise
-    except (OSError, ValueError, zipfile.BadZipFile, KeyError) as exc:
+    except (OSError, UnicodeDecodeError, EOFError, zlib.error, ValueError) as exc:
         raise TransferError(f"Invalid or unreadable export file '{export_path}': {exc}") from exc
 
 
@@ -287,7 +373,7 @@ def import_database(
     db_path: str | os.PathLike[str],
     overwrite: bool = False,
 ) -> dict[str, int]:
-    """Rebuild a SQLite database from an export archive produced by ``export_database``."""
+    """Rebuild a SQLite database from a validated plain-SQL export script."""
     src = Path(export_path)
     if not src.is_file():
         raise TransferError(f"Export file not found: {export_path}")
@@ -304,70 +390,70 @@ def import_database(
     if tmp_db.exists():
         tmp_db.unlink()
 
-    counts: dict[str, int] = {}
     conn: sqlite3.Connection | None = None
     try:
-        with np.load(src, allow_pickle=False) as npz:
-            manifest = _read_manifest(npz)
+        with _open_text(src, "rt") as f:
+            expected_counts = _parse_header(f.readline())
             conn = sqlite3.connect(tmp_db)
-            conn.execute("BEGIN")
 
-            for t_idx, t_meta in enumerate(manifest["tables"]):
-                t_name = str(t_meta["name"])
-                t_sql = str(t_meta["sql"])
-                n_rows = int(t_meta["row_count"])
-                cols_meta = t_meta["columns"]
+            buf: list[str] = []
+            for line in f:
+                if not buf and (not line.strip() or line.lstrip().startswith("--")):
+                    continue
+                buf.append(line)
+                chunk = "".join(buf)
+                if sqlite3.complete_statement(chunk):
+                    buf.clear()
+                    for stmt in _validate_chunk(chunk):
+                        conn.execute(stmt)
 
-                conn.execute(t_sql)
-                if n_rows > 0:
-                    col_lists = [
-                        _decode_column(
-                            str(col["kind"]),
-                            n_rows,
-                            npz,
-                            f"t{t_idx}_c{c_idx}",
-                        )
-                        for c_idx, col in enumerate(cols_meta)
-                    ]
-                    quoted_cols = ", ".join(_quote_ident(str(c["name"])) for c in cols_meta)
-                    placeholders = ", ".join("?" for _ in cols_meta)
-                    insert_sql = (
-                        f"INSERT INTO {_quote_ident(t_name)} ({quoted_cols}) "
-                        f"VALUES ({placeholders})"
-                    )
-                    conn.executemany(insert_sql, zip(*col_lists))
+            if buf and _strip_leading_ws_and_comments("".join(buf)):
+                raise TransferError(
+                    "Invalid export file: incomplete SQL statement at end of file."
+                )
 
-                actual = conn.execute(
-                    f"SELECT COUNT(*) FROM {_quote_ident(t_name)}"
-                ).fetchone()[0]
-                if int(actual) != n_rows:
-                    raise TransferError(
-                        f"Row count mismatch for '{t_name}': expected {n_rows}, got {actual}."
-                    )
-                counts[t_name] = n_rows
+        if conn is None:
+            raise TransferError("Invalid export file: no SQL statements executed.")
+        if conn.in_transaction:
+            raise TransferError("Invalid export file: transaction was not committed.")
 
-            for idx_meta in manifest["indexes"]:
-                conn.execute(str(idx_meta["sql"]))
+        actual_tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        if actual_tables != set(expected_counts.keys()):
+            raise TransferError(
+                "Table mismatch between export header and imported database."
+            )
 
-            conn.commit()
-            conn.close()
-            conn = None
+        for t_name, expected_rows in expected_counts.items():
+            actual_rows = int(
+                conn.execute(f"SELECT COUNT(*) FROM {_quote_ident(t_name)}").fetchone()[0]
+            )
+            if actual_rows != expected_rows:
+                raise TransferError(
+                    f"Row count mismatch for '{t_name}': expected {expected_rows}, got {actual_rows}."
+                )
 
+        conn.close()
+        conn = None
         os.replace(tmp_db, dst)
+        return expected_counts
     except TransferError:
         if conn is not None:
             conn.close()
         if tmp_db.exists():
             tmp_db.unlink(missing_ok=True)
         raise
-    except (OSError, ValueError, zipfile.BadZipFile, sqlite3.Error, KeyError) as exc:
+    except (OSError, UnicodeDecodeError, EOFError, zlib.error, sqlite3.Error, ValueError) as exc:
         if conn is not None:
             conn.close()
         if tmp_db.exists():
             tmp_db.unlink(missing_ok=True)
         raise TransferError(f"Failed importing '{export_path}': {exc}") from exc
-
-    return counts
 
 
 def _format_counts(counts: dict[str, int], archive_path: str | os.PathLike[str]) -> str:
@@ -402,7 +488,7 @@ def _cli(argv: list[str] | None = None) -> int:
             print(f"Imported ({_format_counts(counts, args.export_path)})")
         elif args.command == "export-info":
             counts = info(args.export_path)
-            print(f"Archive ({_format_counts(counts, args.export_path)})")
+            print(f"SQL export ({_format_counts(counts, args.export_path)})")
         return 0
     except TransferError as exc:
         print(f"Error: {exc}", file=sys.stderr)

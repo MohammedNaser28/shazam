@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import tempfile
 import wave
@@ -34,15 +33,26 @@ def load_audio_wav(path):
     return x
 
 
+def _find_ffmpeg():
+    from ..audio.loader import _find_ffmpeg as _loader_find_ffmpeg
+    return _loader_find_ffmpeg()
+
+
 def load_audio_any(path):
     if path.lower().endswith(".wav"):
         return load_audio_wav(path)
-    if shutil.which("ffmpeg") is None:
+    ffmpeg = _find_ffmpeg()
+    if ffmpeg is None:
         raise ValueError("ffmpeg is not installed: it is needed to read non-WAV files (like mp3).")
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "converted.wav")
-        done = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(SAMPLE_RATE), "-y", out],
-                              capture_output=True, text=True)
+        run_kwargs = {"capture_output": True, "text": True}
+        if os.name == "nt":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        done = subprocess.run(
+            [ffmpeg, "-v", "error", "-i", path, "-ac", "1", "-ar", str(SAMPLE_RATE), "-y", out],
+            **run_kwargs,
+        )
         if done.returncode != 0:
             raise ValueError(f"Could not convert the file: {done.stderr.strip()}")
         return load_audio_wav(out)
