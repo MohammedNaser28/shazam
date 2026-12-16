@@ -1,0 +1,657 @@
+"""LogicBackend: wraps existing logic/ DSP & recognition pipeline without modifying logic/."""
+from __future__ import annotations
+
+import atexit
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import numpy as np
+from PySide6.QtCore import QObject, Signal
+
+from logic.config import QUERY_SECONDS, SAMPLE_RATE
+
+from ..models import (
+    AudioPreview,
+    EvaluationLevel,
+    EvaluationResult,
+    MatchResult,
+    Params,
+    SongInfo,
+)
+from .base import FingerprintBackend
+
+CLIP_SECONDS = QUERY_SECONDS
+WAVEFORM_BARS = 96
+_TMP_PREFIXES = ("sonar_preview_", "sonar_identify_", "sonar_build_", "sonar_eval_", "sonar_wav_")
+_ACTIVE_TMP_DIRS: set[str] = set()
+_ACTIVE_TMP_LOCK = threading.Lock()
+
+
+def _tmp_root() -> str:
+    env_dir = os.environ.get("SONAR_TMPDIR")
+    root = env_dir if env_dir else tempfile.gettempdir()
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not create temporary directory '{root}': {exc}"
+        ) from exc
+    return root
+
+
+def _make_tmp_dir(prefix: str) -> str:
+    root = _tmp_root()
+    try:
+        path = tempfile.mkdtemp(prefix=prefix, dir=root)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not create temporary directory under '{root}': {exc}"
+        ) from exc
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_DIRS.add(path)
+    return path
+
+
+def _cleanup_stale_tmp() -> None:
+    roots = {tempfile.gettempdir()}
+    env_dir = os.environ.get("SONAR_TMPDIR")
+    if env_dir:
+        roots.add(env_dir)
+    with _ACTIVE_TMP_LOCK:
+        active = set(_ACTIVE_TMP_DIRS)
+    for root in roots:
+        try:
+            entries = os.listdir(root)
+        except OSError:
+            continue
+        for name in entries:
+            if name.startswith(_TMP_PREFIXES):
+                full = os.path.join(root, name)
+                if full not in active and os.path.isdir(full):
+                    shutil.rmtree(full, ignore_errors=True)
+
+
+@contextmanager
+def _managed_tmp_dir(prefix: str):
+    path = _make_tmp_dir(prefix)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+        with _ACTIVE_TMP_LOCK:
+            _ACTIVE_TMP_DIRS.discard(path)
+
+
+def _cleanup_all_active_tmp() -> None:
+    with _ACTIVE_TMP_LOCK:
+        paths = list(_ACTIVE_TMP_DIRS)
+        _ACTIVE_TMP_DIRS.clear()
+    for path in paths:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_all_active_tmp)
+
+
+def _downsample_waveform(samples: np.ndarray, n_bars: int = WAVEFORM_BARS) -> np.ndarray | None:
+    arr = np.asarray(samples, dtype=np.float64)
+    if arr.ndim != 1 or len(arr) < n_bars:
+        return None
+    step = len(arr) // n_bars
+    if step <= 0:
+        return None
+    trimmed = arr[: step * n_bars].reshape(n_bars, step)
+    bars = np.abs(trimmed).max(axis=1)
+    peak = float(bars.max())
+    if peak > 0:
+        bars = bars / peak
+    return np.clip(bars, 0.05, 1.0)
+
+
+class _Bridge(QObject):
+    """Thread-safe signal bridge from background worker thread to Qt main thread."""
+
+    progress = Signal(int, str)
+    build_item = Signal(int, int)
+    preview_loaded = Signal(object)
+    identified = Signal(object)
+    failed = Signal(str)
+    library_changed = Signal()
+    library_loading = Signal(bool)
+    transfer_done = Signal(str)
+    evaluation_done = Signal(object)
+
+
+class LogicBackend(FingerprintBackend):
+    """Adapter wrapping logic/ calls off the UI thread."""
+
+    def __init__(self, db_path: str | None = "db.sqlite", parent=None):
+        super().__init__(parent)
+        self.db_path = db_path
+        self._index = None
+        self._database = None
+        self._songs_cache: list[SongInfo] = []
+        self._songs_folder: str | None = None
+        self._song_paths: list[str] | None = None
+        self._cached_path: str | None = None
+        self._cached_samples: np.ndarray | None = None
+        self._cached_waveform: np.ndarray | None = None
+        self._cached_sr: int = int(SAMPLE_RATE)
+        self._loading_db: bool = False
+        self._cancel_event = threading.Event()
+        _cleanup_stale_tmp()
+        # Single-worker executor keeps SQLite connections thread-affine.
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sonar-logic")
+
+        self._bridge = _Bridge()
+        self._bridge.progress.connect(self.progress)
+        self._bridge.build_item.connect(self.build_item)
+        self._bridge.preview_loaded.connect(self.preview_loaded)
+        self._bridge.identified.connect(self.identified)
+        self._bridge.failed.connect(self.failed)
+        self._bridge.library_changed.connect(self.library_changed)
+        self._bridge.library_loading.connect(self.library_loading)
+        self._bridge.transfer_done.connect(self.transfer_done)
+        self._bridge.evaluation_done.connect(self.evaluation_done)
+
+        if self.db_path and os.path.exists(self.db_path):
+            self._loading_db = True
+            self._submit(self._open_db_task, self.db_path)
+
+    @property
+    def is_loading(self) -> bool:
+        return self._loading_db
+
+    def _submit(self, fn, *args) -> Future:
+        return self._pool.submit(fn, *args)
+
+    def _open_db_task(self, db_path: str) -> None:
+        self._loading_db = True
+        self._bridge.library_loading.emit(True)
+        try:
+            from logic.recognition.pipeline import load_database
+
+            if self._database is not None and hasattr(self._database, "close"):
+                try:
+                    self._database.close()
+                except Exception:
+                    pass
+            index, database = load_database(db_path)
+            self.db_path = db_path
+            self._index = index
+            self._database = database
+            self._songs_cache = self._read_songs_locked()
+            self._bridge.library_changed.emit()
+        except Exception as exc:
+            self._bridge.failed.emit(f"Could not open library: {exc}")
+        finally:
+            self._loading_db = False
+            self._bridge.library_loading.emit(False)
+
+    def _read_songs_locked(self) -> list[SongInfo]:
+        if self._database is None:
+            return []
+        db_inner = getattr(self._database, "db", None)
+        if db_inner is not None and hasattr(db_inner, "select_recitations"):
+            rows = []
+            for rid, _num, surah_name, reciter, _path in db_inner.select_recitations():
+                title = f"{surah_name} - {reciter}" if reciter else str(surah_name)
+                rows.append(SongInfo(n=int(rid), title=title, length=None, hash_count=None))
+            rows.sort(key=lambda s: s.n)
+            return rows
+        count = int(self._database.count())
+        rows = []
+        for track_id in range(1, count + 1):
+            title = self._database.get_title(track_id)
+            if title is not None:
+                rows.append(SongInfo(n=track_id, title=str(title), length=None, hash_count=None))
+        return rows
+
+    def load_preview(self, path: str) -> AudioPreview | None:
+        if not path:
+            self._bridge.failed.emit("No file selected.")
+            return None
+        self._submit(self._load_preview_task, path)
+        return None
+
+    def _load_preview_task(self, path: str) -> None:
+        try:
+            from logic.audio.preprocessing import load_and_preprocess
+            from logic.config import SAMPLE_RATE
+
+            with _managed_tmp_dir("sonar_preview_") as tmp_dir:
+                sr, preprocessed = load_and_preprocess(
+                    path, target_sr=int(SAMPLE_RATE), wav_dir=tmp_dir
+                )
+            samples = np.asarray(preprocessed, dtype=np.float64)
+            sr = int(sr)
+            duration_s = len(samples) / sr if sr > 0 else 0.0
+            if duration_s < CLIP_SECONDS:
+                self._bridge.failed.emit(
+                    f"Clip is shorter than {CLIP_SECONDS:g} s ({duration_s:.1f} s)."
+                )
+                return
+            bars = _downsample_waveform(samples, WAVEFORM_BARS)
+            self._cached_path = path
+            self._cached_samples = samples
+            self._cached_waveform = bars
+            self._cached_sr = sr
+            preview = AudioPreview(
+                path=path,
+                filename=os.path.basename(path),
+                duration_s=duration_s,
+                waveform=bars,
+                window=(0.0, CLIP_SECONDS),
+            )
+            self._bridge.preview_loaded.emit(preview)
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+
+    def identify(
+        self,
+        path: str,
+        snr_db: int,
+        params: Params,
+        window: tuple[float, float] | None = None,
+    ) -> None:
+        self._cancel_event.clear()
+        self._submit(self._identify_task, path, snr_db, params, window)
+
+    def _identify_task(
+        self,
+        path: str,
+        snr_db: int,
+        params: Params,
+        window: tuple[float, float] | None,
+    ) -> None:
+        try:
+            from logic.audio.preprocessing import load_and_preprocess
+            from logic.config import SAMPLE_RATE
+            from logic.recognition.identify import identify as logic_identify
+            from logic.recognition.pipeline import add_noise
+
+            if self._database is None or self._index is None or self._database.count() == 0:
+                self._bridge.failed.emit("Library is empty. Add songs before identifying.")
+                return
+
+            self._bridge.progress.emit(15, "Step 1 of 4 · loading & preprocessing audio")
+            if self._cancel_event.is_set():
+                return
+
+            if self._cached_path == path and self._cached_samples is not None:
+                samples = self._cached_samples
+                sr = self._cached_sr
+                bars = self._cached_waveform
+            else:
+                with _managed_tmp_dir("sonar_identify_") as tmp_dir:
+                    sr, preprocessed = load_and_preprocess(
+                        path, target_sr=int(SAMPLE_RATE), wav_dir=tmp_dir
+                    )
+                samples = np.asarray(preprocessed, dtype=np.float64)
+                sr = int(sr)
+                bars = _downsample_waveform(samples, WAVEFORM_BARS)
+
+            win_start, win_end = window or (0.0, CLIP_SECONDS)
+            s_idx = max(0, int(win_start * sr))
+            e_idx = s_idx + int(CLIP_SECONDS * sr)
+            clip = samples[s_idx:e_idx]
+            if len(clip) < int(CLIP_SECONDS * sr):
+                self._bridge.failed.emit("The clip is too short: it must be at least 3 seconds.")
+                return
+
+            if snr_db is not None and snr_db < 40:
+                clip = add_noise(clip, snr_db, np.random.default_rng())
+
+            if self._cancel_event.is_set():
+                return
+            self._bridge.progress.emit(45, "Step 2 of 4 · processing (FFT / STFT)")
+
+            res = logic_identify(clip, self._index, self._database)
+            if self._cancel_event.is_set():
+                return
+            self._bridge.progress.emit(100, "Step 4 of 4 · searching for a match")
+
+            track_count = int(self._database.count())
+            db_ms = (
+                res.database_matching_seconds * 1000.0
+                if getattr(res, "database_matching_seconds", None) is not None
+                else None
+            )
+            avg_us = (
+                res.avg_hash_lookup_seconds * 1e6
+                if getattr(res, "avg_hash_lookup_seconds", None) is not None
+                else None
+            )
+            mapped = MatchResult(
+                title=res.title,
+                track_index=res.track_id,
+                track_count=track_count,
+                offset_seconds=res.offset_seconds,
+                confidence=res.confidence,
+                query_time_s=getattr(res, "query_processing_seconds", None),
+                db_match_time_ms=db_ms,
+                avg_hash_lookup_us=avg_us,
+                spectrogram=None,
+                peaks=None,
+                waveform=bars,
+                window=(win_start, win_end),
+                matched=bool(res.matched),
+            )
+            self._bridge.identified.emit(mapped)
+        except Exception as exc:
+            if not self._cancel_event.is_set():
+                self._bridge.failed.emit(str(exc))
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def add_songs(self, paths: list[str], params: Params) -> None:
+        if not paths:
+            return
+        self._cancel_event.clear()
+        self._submit(self._build_from_paths_task, list(paths))
+
+    def open_library(self, db_path: str) -> None:
+        if not db_path:
+            return
+        self._cancel_event.clear()
+        self._loading_db = True
+        self._bridge.library_loading.emit(True)
+        self._submit(self._open_db_task, db_path)
+
+    def build_from_folder(self, folder: str, db_path: str | None = None) -> None:
+        if not folder or not os.path.isdir(folder):
+            self._bridge.failed.emit("Selected recordings folder does not exist.")
+            return
+        if db_path:
+            self.db_path = db_path
+        files = sorted(
+            os.path.join(folder, f)
+            for f in os.listdir(folder)
+            if f.lower().endswith((".wav", ".mp3"))
+        )
+        if not files:
+            self._bridge.failed.emit("No .wav or .mp3 files found in the selected folder.")
+            return
+        self._songs_folder = folder
+        self._song_paths = files
+        self._cancel_event.clear()
+        self._submit(self._build_from_paths_task, files)
+
+    def export_library(self, out_path: str) -> None:
+        if not out_path:
+            return
+        self._submit(self._export_task, out_path)
+
+    def _export_task(self, out_path: str) -> None:
+        try:
+            from logic.database.transfer import export_database
+
+            if not self.db_path or not os.path.isfile(self.db_path):
+                self._bridge.failed.emit("No library database file exists to export.")
+                return
+            counts = export_database(self.db_path, out_path)
+            size_mb = os.path.getsize(out_path) / (1024.0 * 1024.0)
+            summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
+            self._bridge.transfer_done.emit(
+                f"Exported to {os.path.basename(out_path)} ({summary} · {size_mb:.2f} MB)"
+            )
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+
+    def import_library(self, export_path: str, db_path: str) -> None:
+        if not export_path or not db_path:
+            return
+        self._loading_db = True
+        self._bridge.library_loading.emit(True)
+        self._submit(self._import_task, export_path, db_path)
+
+    def _import_task(self, export_path: str, db_path: str) -> None:
+        try:
+            from logic.database.transfer import import_database
+
+            if self._database is not None and hasattr(self._database, "close"):
+                try:
+                    self._database.close()
+                except Exception:
+                    pass
+                self._database = None
+            counts = import_database(export_path, db_path, overwrite=True)
+            self._open_db_task(db_path)
+            summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
+            self._bridge.transfer_done.emit(
+                f"Imported {os.path.basename(export_path)} → {os.path.basename(db_path)} ({summary})"
+            )
+        except Exception as exc:
+            self._loading_db = False
+            self._bridge.library_loading.emit(False)
+            self._bridge.failed.emit(str(exc))
+
+    def rebuild_library(self, params: Params) -> None:
+        if self._song_paths:
+            self._cancel_event.clear()
+            self._submit(self._build_from_paths_task, list(self._song_paths))
+            return
+        if not self._songs_folder or not os.path.isdir(self._songs_folder):
+            self._bridge.failed.emit("Original songs folder is unknown; use Add songs to rebuild.")
+            return
+        self.build_from_folder(self._songs_folder)
+
+    def _build_from_paths_task(self, paths: list[str]) -> None:
+        tmp_dir: str | None = None
+        try:
+            tmp_dir = _make_tmp_dir("sonar_build_")
+            abs_paths = [os.path.abspath(p) for p in paths]
+            self._song_paths = abs_paths
+            for p in abs_paths:
+                dst = os.path.join(tmp_dir, os.path.basename(p))
+                try:
+                    os.symlink(p, dst)
+                except OSError:
+                    shutil.copy2(p, dst)
+            parents = {os.path.dirname(p) for p in abs_paths}
+            if len(parents) == 1:
+                self._songs_folder = next(iter(parents))
+            self._build_from_folder_task(tmp_dir, cleanup=True)
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+            if tmp_dir and os.path.exists(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            if tmp_dir:
+                with _ACTIVE_TMP_LOCK:
+                    _ACTIVE_TMP_DIRS.discard(tmp_dir)
+
+    def _build_from_folder_task(self, folder: str, cleanup: bool = False) -> None:
+        try:
+            from logic.audio.preprocessing import load_and_preprocess
+            from logic.config import SAMPLE_RATE
+            from logic.dsp import stft
+            from logic.recognition._deps import TrackDatabase, fingerprint_spectrogram
+
+            db_path = self.db_path or "db.sqlite"
+            if os.path.exists(db_path):
+                if self._database is not None and hasattr(self._database, "close"):
+                    try:
+                        self._database.close()
+                    except Exception:
+                        pass
+                os.remove(db_path)
+
+            files = sorted(
+                f for f in os.listdir(folder) if f.lower().endswith((".wav", ".mp3"))
+            )
+            total = len(files)
+            database = TrackDatabase(db_path)
+
+            for i, name in enumerate(files):
+                if self._cancel_event.is_set():
+                    break
+                path = os.path.join(folder, name)
+                base = (i / max(1, total)) * 100.0
+                span = 100.0 / max(1, total)
+
+                self._bridge.build_item.emit(i + 1, total)
+                self._bridge.progress.emit(
+                    int(base + 0.05 * span),
+                    f"Step 1 of 4 · loading audio ({name})",
+                )
+                with _managed_tmp_dir("sonar_wav_") as wav_tmp:
+                    _sr, preprocessed = load_and_preprocess(
+                        path, target_sr=int(SAMPLE_RATE), wav_dir=wav_tmp
+                    )
+                samples = np.asarray(preprocessed, dtype=np.float64)
+                if self._cancel_event.is_set():
+                    break
+
+                self._bridge.progress.emit(
+                    int(base + 0.25 * span),
+                    f"Step 2 of 4 · processing (FFT / STFT) ({name})",
+                )
+                spec = stft(samples)
+                if self._cancel_event.is_set():
+                    break
+
+                self._bridge.progress.emit(
+                    int(base + 0.65 * span),
+                    f"Step 3 of 4 · generating fingerprint ({name})",
+                )
+                fingerprints = fingerprint_spectrogram(spec)
+                if self._cancel_event.is_set():
+                    break
+
+                self._bridge.progress.emit(
+                    int(base + 0.90 * span),
+                    f"Step 4 of 4 · indexing hashes ({name})",
+                )
+                track_id = database.add_track(path)
+                database.add_fingerprints(track_id, fingerprints)
+                self._bridge.progress.emit(
+                    int(((i + 1) / max(1, total)) * 100),
+                    f"Step 4 of 4 · indexing hashes ({name})",
+                )
+
+            self._index = database.load_index()
+            self._database = database
+            self._songs_cache = self._read_songs_locked()
+            self._bridge.library_changed.emit()
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+        finally:
+            if cleanup and os.path.exists(folder):
+                shutil.rmtree(folder, ignore_errors=True)
+                with _ACTIVE_TMP_LOCK:
+                    _ACTIVE_TMP_DIRS.discard(folder)
+
+    def list_songs(self) -> list[SongInfo]:
+        return list(self._songs_cache)
+
+    def total_hashes(self) -> int | None:
+        return None
+
+    def run_evaluation(
+        self,
+        params: Params,
+        folder: str | None = None,
+        n_clips: int = 30,
+    ) -> None:
+        self._cancel_event.clear()
+        self._submit(self._eval_task, folder, int(n_clips))
+
+    def _eval_task(self, folder: str | None = None, n_clips: int = 30) -> None:
+        try:
+            from logic.audio.preprocessing import load_and_preprocess
+            from logic.config import SAMPLE_RATE
+            from logic.recognition.pipeline import run_evaluation as logic_eval
+
+            if self._database is None or self._index is None or self._database.count() == 0:
+                self._bridge.failed.emit("Library is empty. Add songs before running evaluation.")
+                return
+
+            n_tracks = int(self._database.count())
+            target_folder = folder if folder and os.path.isdir(folder) else self._songs_folder
+            if folder and os.path.isdir(folder):
+                files = sorted(
+                    f
+                    for f in os.listdir(folder)
+                    if f.lower().endswith((".wav", ".mp3"))
+                )
+                if len(files) != n_tracks:
+                    self._bridge.failed.emit(
+                        f"Folder has {len(files)} files but library has {n_tracks} tracks."
+                    )
+                    return
+                track_paths = [os.path.join(folder, f) for f in files]
+            elif self._song_paths and len(self._song_paths) == n_tracks:
+                track_paths = sorted(self._song_paths, key=lambda p: os.path.basename(p))
+            elif target_folder and os.path.isdir(target_folder):
+                files = sorted(
+                    f
+                    for f in os.listdir(target_folder)
+                    if f.lower().endswith((".wav", ".mp3"))
+                )
+                if len(files) != n_tracks:
+                    self._bridge.failed.emit(
+                        f"Folder has {len(files)} files but library has {n_tracks} tracks."
+                    )
+                    return
+                track_paths = [os.path.join(target_folder, f) for f in files]
+            else:
+                self._bridge.failed.emit(
+                    "Recordings folder is not set. Choose the folder the library was built from."
+                )
+                return
+
+            tracks = {}
+            for i, p in enumerate(track_paths):
+                with _managed_tmp_dir("sonar_eval_") as tmp_dir:
+                    tracks[i + 1] = np.asarray(
+                        load_and_preprocess(
+                            p, target_sr=int(SAMPLE_RATE), wav_dir=tmp_dir
+                        )[1],
+                        dtype=np.float64,
+                    )
+
+            def on_progress(done: int, total: int, _text: str = "") -> None:
+                pct = int((done / max(1, total)) * 100)
+                self._bridge.progress.emit(pct, f"Evaluating {done} of {total} clips")
+
+            table = logic_eval(
+                self._index,
+                self._database,
+                tracks,
+                n_clips=max(1, int(n_clips)),
+                progress=on_progress,
+            )
+            total_clips = sum(r["clips"] for r in table) or 1
+            overall = sum(r["accuracy"] * r["clips"] for r in table) / total_clips
+            mean_q = sum(r["avg_query_s"] * r["clips"] for r in table) / total_clips
+            mean_m = (sum(r["avg_matching_s"] * r["clips"] for r in table) / total_clips) * 1000.0
+            mean_h = (sum(r["avg_lookup_s"] * r["clips"] for r in table) / total_clips) * 1e6
+
+            levels = [
+                EvaluationLevel(
+                    label="Clean" if r["noise"].lower() == "clean" else r["noise"],
+                    accuracy=float(r["accuracy"]),
+                )
+                for r in table
+            ]
+            self._bridge.evaluation_done.emit(
+                EvaluationResult(
+                    overall_accuracy=overall,
+                    mean_query_time_s=mean_q,
+                    mean_hash_lookup_us=mean_h,
+                    levels=levels,
+                    mean_matching_time_ms=mean_m,
+                )
+            )
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+
+    def shutdown(self) -> None:
+        self._cancel_event.set()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        _cleanup_all_active_tmp()
