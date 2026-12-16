@@ -1,37 +1,40 @@
 from logic.database.database import RecitationDatabase
 from logic.database.storage import FingerprintStorage
+import time
 
 # Create database
 db = RecitationDatabase("test_database.db")
+
+storage = FingerprintStorage(db)
 
 # Add a recitation
 recitation_id = db.add_recitation(
     "001_Al-Fatihah_AL-Afasy.mp3"
 )
 
-# Create storage
-storage = FingerprintStorage(db)
-
-# Sample fingerprints from Audio Processing
+# Generate sample fingerprints
 fingerprints = [
-    (123456, 2.5),
-    (789012, 3.0),
-    (345678, 4.2)
+    (123456 + i, i * 0.5)
+    for i in range(25000)
 ]
 
-# Store fingerprints
-storage.delete_fingerprints(recitation_id)
+# Measure insertion time
+start = time.perf_counter()
 
-count = storage.store_fingerprints(
+inserted = storage.store_fingerprints(
     recitation_id,
     fingerprints
 )
 
-print("Stored:", count)
+end = time.perf_counter()
 
-# Retrieve fingerprints
+print("Inserted:", inserted)
+print("Time:", round(end - start, 3), "seconds")
+
+# Test retrieval
 result = storage.get_fingerprints(recitation_id)
 
-print("Retrieved:", result)
+print("Retrieved:", len(result))
+print("First fingerprint:", result[0])
 
 db.close()
