@@ -7,4 +7,6 @@
 *.sqlite3
 *.db
 *.export
+*.sql.gz
+db_export*.sql
 __pycache__/

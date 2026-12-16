@@ -371,7 +371,7 @@ class LibraryPage(QWidget):
 
     def _on_export_clicked(self) -> None:
         out_path, _ = QFileDialog.getSaveFileName(
-            self, "Export library database", "db.export", "Sonar Export (*.export)"
+            self, "Export library database", "db_export.sql", "SQL Export (*.sql *.sql.gz)"
         )
         if out_path:
             self.status_label.hide()
@@ -380,7 +380,7 @@ class LibraryPage(QWidget):
 
     def _on_import_clicked(self) -> None:
         export_path, _ = QFileDialog.getOpenFileName(
-            self, "Import library archive", "", "Sonar Export (*.export)"
+            self, "Import library database", "", "SQL Export (*.sql *.sql.gz)"
         )
         if not export_path:
             return

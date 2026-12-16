@@ -58,7 +58,7 @@ def cmd_import(args):
 
 def cmd_export_info(args):
     counts = info(args.export_path)
-    print(f"Archive ({_format_transfer_summary(counts, args.export_path)})")
+    print(f"SQL export ({_format_transfer_summary(counts, args.export_path)})")
 
 
 def main():
