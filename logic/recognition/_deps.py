@@ -1,3 +1,5 @@
+import tempfile
+
 import numpy as np
 
 from ..config import SAMPLE_RATE
@@ -44,24 +46,27 @@ def _make_m1_loader():
 
     def _wrapped_load_audio(path: str) -> np.ndarray:
         try:
-            if load_and_preprocess is not None:
-                _sr, samples = load_and_preprocess(path, target_sr=SAMPLE_RATE)
-                return _normalize_samples(samples)
-
-            loaded = _raw_load_audio(path)
-            if isinstance(loaded, tuple) and len(loaded) == 2:
-                sr, raw = loaded
-                samples = _normalize_samples(raw)
-                if sr != SAMPLE_RATE and len(samples) > 1:
-                    new_len = max(1, int(round(len(samples) * SAMPLE_RATE / sr)))
-                    samples = np.interp(
-                        np.linspace(0.0, len(samples) - 1, new_len),
-                        np.arange(len(samples)),
-                        samples,
+            with tempfile.TemporaryDirectory(prefix="sonar_wav_") as wav_tmp:
+                if load_and_preprocess is not None:
+                    _sr, samples = load_and_preprocess(
+                        path, target_sr=SAMPLE_RATE, wav_dir=wav_tmp
                     )
-                return samples
-            return _normalize_samples(loaded)
-        except Exception:
+                    return _normalize_samples(samples)
+
+                loaded = _raw_load_audio(path, wav_dir=wav_tmp)
+                if isinstance(loaded, tuple) and len(loaded) == 2:
+                    sr, raw = loaded
+                    samples = _normalize_samples(raw)
+                    if sr != SAMPLE_RATE and len(samples) > 1:
+                        new_len = max(1, int(round(len(samples) * SAMPLE_RATE / sr)))
+                        samples = np.interp(
+                            np.linspace(0.0, len(samples) - 1, new_len),
+                            np.arange(len(samples)),
+                            samples,
+                        )
+                    return samples
+                return _normalize_samples(loaded)
+        except ImportError:
             fallback = _bridge("load_audio_any", "load_audio", "Member 1")
             return fallback(path)
 

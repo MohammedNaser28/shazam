@@ -1,21 +1,8 @@
-from ..config import HOP_SIZE, SAMPLE_RATE
-from ..audio import load_and_preprocess
-from ..dsp import stft
-from ..fingerprint import extract_peaks, generate_hashes
-
-# ✨for trying: process one song or query clip
-# sr, signal = load_and_preprocess("songs/song1.mp3", target_sr=config.TARGET_SR)
-# stft_matrix = stft(signal, N=config.WINDOW_SIZE, H=config.HOP_SIZE)
-# peaks = extract_peaks(stft_matrix)
-# hashes = generate_hashes(peaks)
-
-#Akhatab 👆
+from ..config import HOP_SIZE, MIN_VOTES, SAMPLE_RATE
 
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-
-MIN_VOTES = 12      
 
 
 @dataclass
