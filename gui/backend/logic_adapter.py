@@ -12,6 +12,8 @@ import threading
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from logic.config import QUERY_SECONDS, SAMPLE_RATE
+
 from ..models import (
     AudioPreview,
     EvaluationLevel,
@@ -22,36 +24,43 @@ from ..models import (
 )
 from .base import FingerprintBackend
 
-CLIP_SECONDS = 3.0
+CLIP_SECONDS = QUERY_SECONDS
 WAVEFORM_BARS = 96
 _TMP_PREFIXES = ("sonar_preview_", "sonar_identify_", "sonar_build_", "sonar_eval_", "sonar_wav_")
-_MIN_RAM_TMP_BYTES = 6 * 1024 * 1024 * 1024
 _ACTIVE_TMP_DIRS: set[str] = set()
 _ACTIVE_TMP_LOCK = threading.Lock()
 
 
 def _tmp_root() -> str:
     env_dir = os.environ.get("SONAR_TMPDIR")
-    if env_dir:
-        os.makedirs(env_dir, exist_ok=True)
-        return env_dir
-    sys_tmp = tempfile.gettempdir()
+    root = env_dir if env_dir else tempfile.gettempdir()
     try:
-        sys_free = shutil.disk_usage(sys_tmp).free
-    except OSError:
-        sys_free = 0
-    if sys_free < _MIN_RAM_TMP_BYTES and os.path.isdir("/data") and os.access("/data", os.W_OK):
-        data_tmp = os.path.join("/data", ".sonar_tmp")
-        os.makedirs(data_tmp, exist_ok=True)
-        return data_tmp
-    return sys_tmp
+        os.makedirs(root, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not create temporary directory '{root}': {exc}"
+        ) from exc
+    return root
+
+
+def _make_tmp_dir(prefix: str) -> str:
+    root = _tmp_root()
+    try:
+        path = tempfile.mkdtemp(prefix=prefix, dir=root)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not create temporary directory under '{root}': {exc}"
+        ) from exc
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_DIRS.add(path)
+    return path
 
 
 def _cleanup_stale_tmp() -> None:
     roots = {tempfile.gettempdir()}
-    data_tmp = os.path.join("/data", ".sonar_tmp")
-    if os.path.isdir(data_tmp):
-        roots.add(data_tmp)
+    env_dir = os.environ.get("SONAR_TMPDIR")
+    if env_dir:
+        roots.add(env_dir)
     with _ACTIVE_TMP_LOCK:
         active = set(_ACTIVE_TMP_DIRS)
     for root in roots:
@@ -64,19 +73,11 @@ def _cleanup_stale_tmp() -> None:
                 full = os.path.join(root, name)
                 if full not in active and os.path.isdir(full):
                     shutil.rmtree(full, ignore_errors=True)
-        if root == data_tmp:
-            try:
-                if not os.listdir(data_tmp):
-                    os.rmdir(data_tmp)
-            except OSError:
-                pass
 
 
 @contextmanager
 def _managed_tmp_dir(prefix: str):
-    path = tempfile.mkdtemp(prefix=prefix, dir=_tmp_root())
-    with _ACTIVE_TMP_LOCK:
-        _ACTIVE_TMP_DIRS.add(path)
+    path = _make_tmp_dir(prefix)
     try:
         yield path
     finally:
@@ -91,13 +92,6 @@ def _cleanup_all_active_tmp() -> None:
         _ACTIVE_TMP_DIRS.clear()
     for path in paths:
         shutil.rmtree(path, ignore_errors=True)
-    data_tmp = os.path.join("/data", ".sonar_tmp")
-    if os.path.isdir(data_tmp):
-        try:
-            if not os.listdir(data_tmp):
-                os.rmdir(data_tmp)
-        except OSError:
-            pass
 
 
 atexit.register(_cleanup_all_active_tmp)
@@ -128,6 +122,7 @@ class _Bridge(QObject):
     failed = Signal(str)
     library_changed = Signal()
     library_loading = Signal(bool)
+    transfer_done = Signal(str)
     evaluation_done = Signal(object)
 
 
@@ -145,7 +140,7 @@ class LogicBackend(FingerprintBackend):
         self._cached_path: str | None = None
         self._cached_samples: np.ndarray | None = None
         self._cached_waveform: np.ndarray | None = None
-        self._cached_sr: int = 11025
+        self._cached_sr: int = int(SAMPLE_RATE)
         self._loading_db: bool = False
         self._cancel_event = threading.Event()
         _cleanup_stale_tmp()
@@ -160,6 +155,7 @@ class LogicBackend(FingerprintBackend):
         self._bridge.failed.connect(self.failed)
         self._bridge.library_changed.connect(self.library_changed)
         self._bridge.library_loading.connect(self.library_loading)
+        self._bridge.transfer_done.connect(self.transfer_done)
         self._bridge.evaluation_done.connect(self.evaluation_done)
 
         if self.db_path and os.path.exists(self.db_path):
@@ -203,7 +199,7 @@ class LogicBackend(FingerprintBackend):
         if db_inner is not None and hasattr(db_inner, "select_recitations"):
             rows = []
             for rid, _num, surah_name, reciter, _path in db_inner.select_recitations():
-                title = f"{surah_name} - {str(reciter).removesuffix('.wav')}"
+                title = f"{surah_name} - {reciter}" if reciter else str(surah_name)
                 rows.append(SongInfo(n=int(rid), title=title, length=None, hash_count=None))
             rows.sort(key=lambda s: s.n)
             return rows
@@ -386,6 +382,55 @@ class LogicBackend(FingerprintBackend):
         self._cancel_event.clear()
         self._submit(self._build_from_paths_task, files)
 
+    def export_library(self, out_path: str) -> None:
+        if not out_path:
+            return
+        self._submit(self._export_task, out_path)
+
+    def _export_task(self, out_path: str) -> None:
+        try:
+            from logic.database.transfer import export_database
+
+            if not self.db_path or not os.path.isfile(self.db_path):
+                self._bridge.failed.emit("No library database file exists to export.")
+                return
+            counts = export_database(self.db_path, out_path)
+            size_mb = os.path.getsize(out_path) / (1024.0 * 1024.0)
+            summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
+            self._bridge.transfer_done.emit(
+                f"Exported to {os.path.basename(out_path)} ({summary} · {size_mb:.2f} MB)"
+            )
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+
+    def import_library(self, export_path: str, db_path: str) -> None:
+        if not export_path or not db_path:
+            return
+        self._loading_db = True
+        self._bridge.library_loading.emit(True)
+        self._submit(self._import_task, export_path, db_path)
+
+    def _import_task(self, export_path: str, db_path: str) -> None:
+        try:
+            from logic.database.transfer import import_database
+
+            if self._database is not None and hasattr(self._database, "close"):
+                try:
+                    self._database.close()
+                except Exception:
+                    pass
+                self._database = None
+            counts = import_database(export_path, db_path, overwrite=True)
+            self._open_db_task(db_path)
+            summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
+            self._bridge.transfer_done.emit(
+                f"Imported {os.path.basename(export_path)} → {os.path.basename(db_path)} ({summary})"
+            )
+        except Exception as exc:
+            self._loading_db = False
+            self._bridge.library_loading.emit(False)
+            self._bridge.failed.emit(str(exc))
+
     def rebuild_library(self, params: Params) -> None:
         if self._song_paths:
             self._cancel_event.clear()
@@ -397,10 +442,9 @@ class LogicBackend(FingerprintBackend):
         self.build_from_folder(self._songs_folder)
 
     def _build_from_paths_task(self, paths: list[str]) -> None:
-        tmp_dir = tempfile.mkdtemp(prefix="sonar_build_", dir=_tmp_root())
-        with _ACTIVE_TMP_LOCK:
-            _ACTIVE_TMP_DIRS.add(tmp_dir)
+        tmp_dir: str | None = None
         try:
+            tmp_dir = _make_tmp_dir("sonar_build_")
             abs_paths = [os.path.abspath(p) for p in paths]
             self._song_paths = abs_paths
             for p in abs_paths:
@@ -415,10 +459,11 @@ class LogicBackend(FingerprintBackend):
             self._build_from_folder_task(tmp_dir, cleanup=True)
         except Exception as exc:
             self._bridge.failed.emit(str(exc))
-            if os.path.exists(tmp_dir):
+            if tmp_dir and os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
-            with _ACTIVE_TMP_LOCK:
-                _ACTIVE_TMP_DIRS.discard(tmp_dir)
+            if tmp_dir:
+                with _ACTIVE_TMP_LOCK:
+                    _ACTIVE_TMP_DIRS.discard(tmp_dir)
 
     def _build_from_folder_task(self, folder: str, cleanup: bool = False) -> None:
         try:
@@ -500,13 +545,6 @@ class LogicBackend(FingerprintBackend):
                 shutil.rmtree(folder, ignore_errors=True)
                 with _ACTIVE_TMP_LOCK:
                     _ACTIVE_TMP_DIRS.discard(folder)
-                data_tmp = os.path.join("/data", ".sonar_tmp")
-                if os.path.isdir(data_tmp):
-                    try:
-                        if not os.listdir(data_tmp):
-                            os.rmdir(data_tmp)
-                    except OSError:
-                        pass
 
     def list_songs(self) -> list[SongInfo]:
         return list(self._songs_cache)

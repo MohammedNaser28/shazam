@@ -16,6 +16,7 @@ class FingerprintBackend(QObject):
     failed = Signal(str)
     library_changed = Signal()
     library_loading = Signal(bool)
+    transfer_done = Signal(str)
     evaluation_done = Signal(object)     # EvaluationResult
 
     def load_preview(self, path: str) -> AudioPreview | None:
@@ -46,6 +47,14 @@ class FingerprintBackend(QObject):
 
     def build_from_folder(self, folder: str, db_path: str | None = None) -> None:
         """Build a fingerprint database from all audio files in folder asynchronously."""
+        raise NotImplementedError
+
+    def export_library(self, out_path: str) -> None:
+        """Export the current library database to a portable archive asynchronously."""
+        raise NotImplementedError
+
+    def import_library(self, export_path: str, db_path: str) -> None:
+        """Import a library archive into db_path and open it asynchronously."""
         raise NotImplementedError
 
     def rebuild_library(self, params: Params) -> None:

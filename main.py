@@ -4,9 +4,12 @@ python main.py identify clip.wav db.sqlite
 python main.py gui db.sqlite          (needs: pip install PySide6)
 """
 import argparse
+import os
+import sys
 
 from logic import config
 from logic.audio import load_and_preprocess
+from logic.database.transfer import TransferError, export_database, import_database, info
 from logic.recognition.pipeline import build_database, load_database
 from logic.recognition.identify import identify
 
@@ -37,6 +40,27 @@ def cmd_gui(args):
     run(db_path=args.db_path)
 
 
+def _format_transfer_summary(counts, export_path):
+    size_mb = os.path.getsize(export_path) / (1024.0 * 1024.0)
+    parts = ", ".join(f"{name}: {cnt}" for name, cnt in counts.items()) or "no tables"
+    return f"{parts} | Export size: {size_mb:.3f} MB"
+
+
+def cmd_export(args):
+    counts = export_database(args.db_path, args.out_path)
+    print(f"Exported ({_format_transfer_summary(counts, args.out_path)})")
+
+
+def cmd_import(args):
+    counts = import_database(args.export_path, args.db_path, overwrite=args.force)
+    print(f"Imported ({_format_transfer_summary(counts, args.export_path)})")
+
+
+def cmd_export_info(args):
+    counts = info(args.export_path)
+    print(f"Archive ({_format_transfer_summary(counts, args.export_path)})")
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -46,11 +70,16 @@ def main():
 
     g = sub.add_parser("gui");      g.add_argument("db_path", nargs="?", default="db.sqlite"); g.set_defaults(func=cmd_gui)
 
+    e = sub.add_parser("export");      e.add_argument("db_path");     e.add_argument("out_path");  e.set_defaults(func=cmd_export)
+    im = sub.add_parser("import");     im.add_argument("export_path"); im.add_argument("db_path"); im.add_argument("--force", action="store_true"); im.set_defaults(func=cmd_import)
+    ei = sub.add_parser("export-info"); ei.add_argument("export_path"); ei.set_defaults(func=cmd_export_info)
+
     args = parser.parse_args()
     try:
         args.func(args)
-    except ValueError as e:                       # أخطاء واضحة (clip قصير، DB فاضية)
-        print(f"Error: {e}")
+    except (ValueError, TransferError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

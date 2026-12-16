@@ -118,6 +118,8 @@ class LibraryPage(QWidget):
     addSongsRequested = Signal(list)
     openLibraryRequested = Signal(str)
     buildFolderRequested = Signal(str, str)
+    exportLibraryRequested = Signal(str)
+    importLibraryRequested = Signal(str, str)
     rebuildRequested = Signal()
 
     def __init__(self, parent=None):
@@ -145,10 +147,21 @@ class LibraryPage(QWidget):
         title_col.addWidget(title)
         title_col.addWidget(self.subtitle)
 
-        self.btn_open = QPushButton("Open library…")
+        self.btn_open = QPushButton("Open…")
         self.btn_open.setAccessibleName("Open existing library database")
         self.btn_open.setCursor(Qt.PointingHandCursor)
         self.btn_open.clicked.connect(self._on_open_clicked)
+
+        self.btn_import = QPushButton("Import…")
+        self.btn_import.setAccessibleName("Import library from export archive")
+        self.btn_import.setCursor(Qt.PointingHandCursor)
+        self.btn_import.clicked.connect(self._on_import_clicked)
+
+        self.btn_export = QPushButton("Export…")
+        self.btn_export.setAccessibleName("Export library to portable archive")
+        self.btn_export.setCursor(Qt.PointingHandCursor)
+        self.btn_export.setEnabled(False)
+        self.btn_export.clicked.connect(self._on_export_clicked)
 
         self.btn_build_folder = QPushButton("Build folder…")
         self.btn_build_folder.setAccessibleName("Build library from folder")
@@ -162,6 +175,8 @@ class LibraryPage(QWidget):
 
         header.addLayout(title_col, 1)
         header.addWidget(self.btn_open, 0, Qt.AlignBottom)
+        header.addWidget(self.btn_import, 0, Qt.AlignBottom)
+        header.addWidget(self.btn_export, 0, Qt.AlignBottom)
         header.addWidget(self.btn_build_folder, 0, Qt.AlignBottom)
         header.addWidget(self.btn_add, 0, Qt.AlignBottom)
         root.addLayout(header)
@@ -186,7 +201,13 @@ class LibraryPage(QWidget):
         self.rebuild_notice.hide()
         root.addWidget(self.rebuild_notice)
 
-        # Inline error notice
+        # Inline status & error notices
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("accentCaption")
+        self.status_label.setWordWrap(True)
+        self.status_label.hide()
+        root.addWidget(self.status_label)
+
         self.error_label = QLabel("")
         self.error_label.setObjectName("caption")
         self.error_label.setWordWrap(True)
@@ -274,12 +295,18 @@ class LibraryPage(QWidget):
         self.btn_open_empty.setCursor(Qt.PointingHandCursor)
         self.btn_open_empty.clicked.connect(self._on_open_clicked)
 
+        self.btn_import_empty = QPushButton("Import…")
+        self.btn_import_empty.setAccessibleName("Import library from export archive")
+        self.btn_import_empty.setCursor(Qt.PointingHandCursor)
+        self.btn_import_empty.clicked.connect(self._on_import_clicked)
+
         self.btn_add_empty = QPushButton("Add songs")
         self.btn_add_empty.setAccessibleName("Add songs to empty library")
         self.btn_add_empty.setCursor(Qt.PointingHandCursor)
         self.btn_add_empty.clicked.connect(self._on_add_clicked)
 
         empty_btns.addWidget(self.btn_open_empty)
+        empty_btns.addWidget(self.btn_import_empty)
         empty_btns.addWidget(self.btn_add_empty)
 
         c_layout.addWidget(title)
@@ -342,6 +369,44 @@ class LibraryPage(QWidget):
         if db_path:
             self.buildFolderRequested.emit(folder, db_path)
 
+    def _on_export_clicked(self) -> None:
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Export library database", "db.export", "Sonar Export (*.export)"
+        )
+        if out_path:
+            self.status_label.hide()
+            self.error_label.hide()
+            self.exportLibraryRequested.emit(out_path)
+
+    def _on_import_clicked(self) -> None:
+        export_path, _ = QFileDialog.getOpenFileName(
+            self, "Import library archive", "", "Sonar Export (*.export)"
+        )
+        if not export_path:
+            return
+        db_path, _ = QFileDialog.getSaveFileName(
+            self, "Save imported SQLite database as", "db.sqlite", "SQLite (*.sqlite *.db)"
+        )
+        if db_path:
+            self.status_label.hide()
+            self.error_label.hide()
+            self.importLibraryRequested.emit(export_path, db_path)
+
+    def _sync_buttons(self) -> None:
+        enabled = not (self._loading or self._building)
+        for btn in (
+            self.btn_open,
+            self.btn_import,
+            self.btn_build_folder,
+            self.btn_add,
+            self.btn_open_empty,
+            self.btn_import_empty,
+            self.btn_add_empty,
+            self.btn_rebuild,
+        ):
+            btn.setEnabled(enabled)
+        self.btn_export.setEnabled(enabled and len(self._songs) > 0)
+
     def _update_subtitle(self) -> None:
         if self._loading:
             self.subtitle.setText("Loading database…")
@@ -357,9 +422,7 @@ class LibraryPage(QWidget):
 
     def set_loading(self, busy: bool) -> None:
         self._loading = bool(busy)
-        enabled = not (self._loading or self._building)
-        for btn in (self.btn_open, self.btn_build_folder, self.btn_add, self.btn_open_empty, self.btn_add_empty, self.btn_rebuild):
-            btn.setEnabled(enabled)
+        self._sync_buttons()
         self._update_subtitle()
 
     def set_songs(
@@ -375,6 +438,7 @@ class LibraryPage(QWidget):
         n = len(self._songs)
 
         self._update_subtitle()
+        self._sync_buttons()
 
         self.song_model.set_songs(self._songs)
         shown = n if shown_count is None else min(n, shown_count)
@@ -387,10 +451,9 @@ class LibraryPage(QWidget):
 
     def set_building(self, busy: bool) -> None:
         self._building = busy
-        enabled = not (self._loading or self._building)
-        for btn in (self.btn_open, self.btn_build_folder, self.btn_add, self.btn_open_empty, self.btn_add_empty, self.btn_rebuild):
-            btn.setEnabled(enabled)
+        self._sync_buttons()
         if busy:
+            self.status_label.hide()
             self.error_label.hide()
             self.rebuild_notice.hide()
             self.build_song_lbl.setText("Song 0 of 0")
@@ -413,7 +476,13 @@ class LibraryPage(QWidget):
         self.build_pct.setText(f"{pct}%")
         self.build_step.setText(step_text)
 
+    def show_status(self, message: str) -> None:
+        self.error_label.hide()
+        self.status_label.setText(message)
+        self.status_label.show()
+
     def show_error(self, message: str) -> None:
         self.set_building(False)
+        self.status_label.hide()
         self.error_label.setText(message)
         self.error_label.show()

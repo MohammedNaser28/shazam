@@ -44,23 +44,23 @@ class RecitationDatabase:
         return cursor.fetchall()
 
     def add_recitation(self, filename):
-        name = os.path.basename(filename)
-
-        while name.lower().endswith(".mp3"):
-            name = name[:-4]
+        base = os.path.basename(filename)
+        name, _ext = os.path.splitext(base)
+        if not name:
+            name = base
 
         parts = [part.strip() for part in name.split("_")]
 
-        if len(parts) < 3:
-            raise ValueError(f"Invalid filename: {filename}")
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1] and any(parts[2:]):
+            surah_number = int(parts[0])
+            surah_name = parts[1]
+            reciter = " ".join(part for part in parts[2:] if part)
+        else:
+            surah_number = 0
+            surah_name = name.replace("_", " ")
+            reciter = ""
 
-        surah_number = int(parts[0])
-        surah_name = "_".join(parts[1:-1])
-        reciter = parts[-1]
-
-        folder = os.path.dirname(filename)
-        clean_filename = name + ".mp3"
-        full_path = os.path.join(folder, clean_filename)
+        full_path = filename
 
         cursor = self.conn.cursor()
 
@@ -88,7 +88,7 @@ class RecitationDatabase:
             )
 
         for filename in os.listdir(folder_path):
-            if filename.lower().endswith(".mp3"):
+            if os.path.splitext(filename)[1].lower() in (".mp3", ".wav"):
                 full_path = os.path.join(folder_path, filename)
                 self.add_recitation(full_path)
 

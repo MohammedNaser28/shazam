@@ -1,4 +1,5 @@
 import numpy as np
+from ..config import SAMPLE_RATE
 from .loader import load_audio # loading audio files
 
 #
@@ -83,7 +84,7 @@ def lowpass_filter(
 def resample_audio(
     signal: np.ndarray,
     orig_sr: int,
-    target_sr: int = 11025,
+    target_sr: int = SAMPLE_RATE,
 ) -> np.ndarray:
     
     #Resamples a 1D signal from `orig_sr` to `target_sr` using anti-aliasing
@@ -109,7 +110,7 @@ def resample_audio(
 def preprocess_signal(
     raw_data: np.ndarray,
     sample_rate: int,
-    target_sr: int = 11025,
+    target_sr: int = SAMPLE_RATE,
 ) -> tuple[int, np.ndarray]:
     
     # Full preprocessing pipeline on raw loaded audio data:
@@ -129,7 +130,7 @@ def preprocess_signal(
 
 def load_and_preprocess(
     file_path: str,
-    target_sr: int = 11025,
+    target_sr: int = SAMPLE_RATE,
     wav_dir: str | None = None,
     overwrite_wav: bool = False,
 ) -> tuple[int, np.ndarray]:

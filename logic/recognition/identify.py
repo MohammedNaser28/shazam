@@ -3,11 +3,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ..config import SAMPLE_RATE
+from ..config import QUERY_SECONDS, SAMPLE_RATE
 from ._deps import load_audio, stft, fingerprint_spectrogram
 from .matcher import match, MatchResult
-
-QUERY_SECONDS = 3.0                      
 
 
 

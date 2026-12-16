@@ -15,7 +15,7 @@ from ..fingerprint.generator import create_fingerprints
 
 def fingerprint_spectrogram(mag_spec):
     peaks = find_peaks(mag_spec)
-    return create_fingerprints(peaks, song_id="")     
+    return create_fingerprints(peaks)
 
 
 # ---------------- Member 1: load_audio  ----------------
@@ -73,13 +73,6 @@ class TrackDatabase:
         self.index = FingerprintIndex()
 
     def add_track(self, file_path):
-        base = os.path.basename(file_path)
-        name_no_ext = os.path.splitext(base)[0]
-        parts = name_no_ext.split("_")
-        if len(parts) < 3 or not parts[0].isdigit():
-            fake_name = f"000_{name_no_ext}_Unknown.mp3"
-            fake_path = os.path.join(os.path.dirname(file_path), fake_name)
-            return self.db.add_recitation(fake_path)
         return self.db.add_recitation(file_path)
 
     def add_fingerprints(self, track_id, fingerprints):
@@ -93,7 +86,7 @@ class TrackDatabase:
     def get_title(self, track_id):
         for rid, _num, surah_name, reciter, _path in self.db.select_recitations():
             if rid == track_id:
-                return f"{surah_name} - {reciter.removesuffix('.wav')}"   
+                return f"{surah_name} - {reciter}" if reciter else surah_name
         return None
 
     def load_index(self):

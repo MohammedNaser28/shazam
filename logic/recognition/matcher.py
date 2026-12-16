@@ -1,10 +1,8 @@
-from ..config import HOP_SIZE, SAMPLE_RATE
+from ..config import HOP_SIZE, MIN_VOTES, SAMPLE_RATE
 
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-
-MIN_VOTES = 12      
 
 
 @dataclass

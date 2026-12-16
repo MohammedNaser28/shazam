@@ -4,13 +4,9 @@ from collections.abc import Iterable, Sequence
 
 import numpy as np
 
+from ..config import FAN_OUT, MAX_DF, MAX_DT, MIN_DT
 from .extractor import find_peaks, to_db
 from .types import Fingerprint, Peak
-
-MIN_DT = 1
-MAX_DT = 50
-MAX_DF = 50
-FAN_OUT = 5
 
 
 def make_hash(f1: int, f2: int, dt: int) -> int:
