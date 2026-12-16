@@ -1,41 +1,68 @@
+import sqlite3
 import os
 import pickle
+
+
 class FingerprintStorage:
     """Stores and retrieves audio fingerprints using SQLite."""
 
     def __init__(self, database):
         self.conn = database.conn
 
-    def store_fingerprints(self, recitation_id, fingerprints):
+    # STORE FINGERPRINTS USING BATCH INSERTION
+    def store_fingerprints(self, recitation_id, fingerprints, batch_size=10000):
+
+        if batch_size <= 0:
+            raise ValueError("Batch size must be greater than zero")
+
         cursor = self.conn.cursor()
 
-        data = []
+        total_inserted = 0
+        fingerprints = iter(fingerprints)
 
-        for hash_value, timestamp in fingerprints:
+        with self.conn:
 
-            if not isinstance(hash_value, int):
-                raise TypeError("Fingerprint hash must be an integer")
+            while True:
+                batch = []
 
-            if not isinstance(timestamp, (int, float)):
-                raise TypeError("Timestamp must be numeric")
+                for _ in range(batch_size):
+                    try:
+                        hash_value, timestamp = next(fingerprints)
+                    except StopIteration:
+                        break
 
-            data.append((
-                str(hash_value),
-                recitation_id,
-                float(timestamp)
-            ))
+                    if not isinstance(hash_value, int):
+                        raise TypeError(
+                            "Fingerprint hash must be an integer"
+                        )
 
-        cursor.executemany("""
-            INSERT INTO Fingerprints
-            (hash_value, recitation_id, timestamp)
-            VALUES (?, ?, ?)
-        """, data)
+                    if not isinstance(timestamp, (int, float)):
+                        raise TypeError(
+                            "Timestamp must be numeric"
+                        )
 
-        self.conn.commit()
+                    batch.append((
+                        str(hash_value),
+                        recitation_id,
+                        float(timestamp)
+                    ))
 
-        return len(data)
+                if not batch:
+                    break
 
+                cursor.executemany("""
+                    INSERT INTO Fingerprints
+                    (hash_value, recitation_id, timestamp)
+                    VALUES (?, ?, ?)
+                """, batch)
+
+                total_inserted += len(batch)
+
+        return total_inserted
+
+    # GET FINGERPRINTS
     def get_fingerprints(self, recitation_id):
+
         cursor = self.conn.cursor()
 
         cursor.execute("""
@@ -50,7 +77,9 @@ class FingerprintStorage:
             for hash_value, timestamp in cursor.fetchall()
         ]
 
+    # DELETE FINGERPRINTS
     def delete_fingerprints(self, recitation_id):
+
         cursor = self.conn.cursor()
 
         cursor.execute("""
