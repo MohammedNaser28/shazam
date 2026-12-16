@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sonar ID
+Comment=Audio fingerprinting and Quran recitation recognition
+Exec=SonarID
+Icon=sonar_id
+Categories=AudioVideo;Audio;
+Terminal=false

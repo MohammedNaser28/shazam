@@ -5,7 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import sys
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, QStandardPaths, Qt
 from PySide6.QtWidgets import QApplication
 
 from .backend.logic_adapter import LogicBackend
@@ -14,6 +14,25 @@ from .models import EvaluationLevel, EvaluationResult, MatchResult, Params
 from .theme import load_fonts, load_stylesheet
 from .ui.main_window import MainWindow
 from .ui.settings_dialog import SettingsDialog
+
+
+def default_data_dir() -> Path:
+    """Return a writable per-user application data directory for Sonar ID."""
+    base = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
+    root = Path(base) if base else (Path.home() / ".local" / "share")
+    data_dir = root / "SonarID"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir
+
+
+def resolve_default_db_path() -> str:
+    """Choose the startup SQLite library path (remembered DB, local DB, or user data dir)."""
+    saved = QSettings("SonarID", "SonarID").value("library/last_db_path", "")
+    if isinstance(saved, str) and saved and os.path.isfile(saved):
+        return saved
+    if not getattr(sys, "frozen", False) and os.path.isfile("db.sqlite"):
+        return "db.sqlite"
+    return str(default_data_dir() / "db.sqlite")
 
 
 def create_backend(name: str, db_path: str | None = "db.sqlite"):
@@ -110,7 +129,7 @@ def _render_screenshots(out_dir: Path) -> None:
 
 
 def run(
-    db_path: str | None = "db.sqlite",
+    db_path: str | None = None,
     backend_name: str = "logic",
     screenshot_dir: str | None = None,
 ) -> int:
@@ -127,6 +146,9 @@ def run(
         _render_screenshots(Path(screenshot_dir))
         return 0
 
+    if db_path is None:
+        db_path = resolve_default_db_path()
+
     backend = create_backend(backend_name, db_path=db_path)
     window = MainWindow(backend)
     window.show()
@@ -136,7 +158,7 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gui", description="Sonar ID audio fingerprinting GUI")
     parser.add_argument("--backend", choices=("logic", "mock"), default="logic")
-    parser.add_argument("--db", default="db.sqlite", help="Path to SQLite fingerprint database")
+    parser.add_argument("--db", default=None, help="Path to SQLite fingerprint database")
     parser.add_argument(
         "--screenshot",
         nargs="?",

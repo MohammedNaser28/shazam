@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import wave
 import numpy as np
@@ -23,16 +24,39 @@ SUPPORTED_EXTENSIONS = (".wav", ".mp3")
 _EXTRA_FFMPEG_EXTENSIONS = (".m4a", ".flac", ".ogg")
 
 
+def _find_ffmpeg() -> str | None:
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.extend([
+            os.path.join(meipass, "bin", exe_name),
+            os.path.join(meipass, exe_name),
+        ])
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        candidates.extend([
+            os.path.join(exe_dir, "bin", exe_name),
+            os.path.join(exe_dir, exe_name),
+        ])
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return shutil.which("ffmpeg")
+
+
 def _convert_with_ffmpeg(src_path: str, wav_path: str) -> None:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = _find_ffmpeg()
     if ffmpeg is None:
         raise RuntimeError(
             "Cannot decode non-WAV audio: neither pydub nor ffmpeg is available."
         )
+    run_kwargs = {"capture_output": True, "text": True}
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(
         [ffmpeg, "-v", "error", "-i", src_path, "-y", wav_path],
-        capture_output=True,
-        text=True,
+        **run_kwargs,
     )
     if res.returncode != 0:
         raise RuntimeError(f"ffmpeg failed converting {src_path}: {res.stderr.strip()}")

@@ -184,6 +184,13 @@ class LogicBackend(FingerprintBackend):
             self.db_path = db_path
             self._index = index
             self._database = database
+            db_inner = getattr(database, "db", None)
+            if db_inner is not None and hasattr(db_inner, "select_recitations"):
+                self._song_paths = [
+                    os.path.abspath(row[4])
+                    for row in db_inner.select_recitations()
+                    if row[4] and os.path.isfile(row[4])
+                ]
             self._songs_cache = self._read_songs_locked()
             self._bridge.library_changed.emit()
         except Exception as exc:
@@ -353,7 +360,7 @@ class LogicBackend(FingerprintBackend):
         if not paths:
             return
         self._cancel_event.clear()
-        self._submit(self._build_from_paths_task, list(paths))
+        self._submit(self._build_from_paths_task, list(paths), False)
 
     def open_library(self, db_path: str) -> None:
         if not db_path:
@@ -434,38 +441,51 @@ class LogicBackend(FingerprintBackend):
     def rebuild_library(self, params: Params) -> None:
         if self._song_paths:
             self._cancel_event.clear()
-            self._submit(self._build_from_paths_task, list(self._song_paths))
+            self._submit(self._build_from_paths_task, list(self._song_paths), True)
             return
         if not self._songs_folder or not os.path.isdir(self._songs_folder):
             self._bridge.failed.emit("Original songs folder is unknown; use Add songs to rebuild.")
             return
         self.build_from_folder(self._songs_folder)
 
-    def _build_from_paths_task(self, paths: list[str]) -> None:
-        tmp_dir: str | None = None
+    def _build_from_paths_task(self, paths: list[str], replace: bool = False) -> None:
         try:
-            tmp_dir = _make_tmp_dir("sonar_build_")
+            _tmp_root()
             abs_paths = [os.path.abspath(p) for p in paths]
-            self._song_paths = abs_paths
-            for p in abs_paths:
-                dst = os.path.join(tmp_dir, os.path.basename(p))
-                try:
-                    os.symlink(p, dst)
-                except OSError:
-                    shutil.copy2(p, dst)
-            parents = {os.path.dirname(p) for p in abs_paths}
-            if len(parents) == 1:
-                self._songs_folder = next(iter(parents))
-            self._build_from_folder_task(tmp_dir, cleanup=True)
+            if replace or not self._song_paths:
+                self._song_paths = list(dict.fromkeys(abs_paths))
+            else:
+                seen = set(self._song_paths)
+                for p in abs_paths:
+                    if p not in seen:
+                        self._song_paths.append(p)
+                        seen.add(p)
+            parents = {os.path.dirname(p) for p in self._song_paths}
+            self._songs_folder = next(iter(parents)) if len(parents) == 1 else None
+            self._index_files_task(abs_paths, replace=replace)
         except Exception as exc:
             self._bridge.failed.emit(str(exc))
-            if tmp_dir and os.path.exists(tmp_dir):
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            if tmp_dir:
-                with _ACTIVE_TMP_LOCK:
-                    _ACTIVE_TMP_DIRS.discard(tmp_dir)
 
-    def _build_from_folder_task(self, folder: str, cleanup: bool = False) -> None:
+    def _build_from_folder_task(
+        self, folder: str, cleanup: bool = False, replace: bool = True
+    ) -> None:
+        try:
+            files = [
+                os.path.join(folder, f)
+                for f in sorted(os.listdir(folder))
+                if f.lower().endswith((".wav", ".mp3"))
+            ]
+            self._index_files_task(files, replace=replace)
+        except Exception as exc:
+            self._bridge.failed.emit(str(exc))
+        finally:
+            if cleanup and os.path.exists(folder):
+                shutil.rmtree(folder, ignore_errors=True)
+                with _ACTIVE_TMP_LOCK:
+                    _ACTIVE_TMP_DIRS.discard(folder)
+
+    def _index_files_task(self, files: list[str], replace: bool) -> None:
+        database = None
         try:
             from logic.audio.preprocessing import load_and_preprocess
             from logic.config import SAMPLE_RATE
@@ -473,24 +493,35 @@ class LogicBackend(FingerprintBackend):
             from logic.recognition._deps import TrackDatabase, fingerprint_spectrogram
 
             db_path = self.db_path or "db.sqlite"
-            if os.path.exists(db_path):
-                if self._database is not None and hasattr(self._database, "close"):
-                    try:
-                        self._database.close()
-                    except Exception:
-                        pass
+            if self._database is not None and hasattr(self._database, "close"):
+                try:
+                    self._database.close()
+                except Exception:
+                    pass
+                self._database = None
+
+            if replace and os.path.exists(db_path):
                 os.remove(db_path)
 
-            files = sorted(
-                f for f in os.listdir(folder) if f.lower().endswith((".wav", ".mp3"))
-            )
-            total = len(files)
+            db_parent = os.path.dirname(os.path.abspath(db_path))
+            if db_parent:
+                os.makedirs(db_parent, exist_ok=True)
             database = TrackDatabase(db_path)
+            if not replace:
+                db_inner = getattr(database, "db", None)
+                if db_inner is not None and hasattr(db_inner, "select_recitations"):
+                    existing = {
+                        os.path.abspath(row[4])
+                        for row in db_inner.select_recitations()
+                        if row[4]
+                    }
+                    files = [p for p in files if os.path.abspath(p) not in existing]
 
-            for i, name in enumerate(files):
+            total = len(files)
+            for i, path in enumerate(files):
                 if self._cancel_event.is_set():
                     break
-                path = os.path.join(folder, name)
+                name = os.path.basename(path)
                 base = (i / max(1, total)) * 100.0
                 span = 100.0 / max(1, total)
 
@@ -534,17 +565,24 @@ class LogicBackend(FingerprintBackend):
                     f"Step 4 of 4 · indexing hashes ({name})",
                 )
 
+            self.db_path = db_path
             self._index = database.load_index()
             self._database = database
             self._songs_cache = self._read_songs_locked()
             self._bridge.library_changed.emit()
         except Exception as exc:
+            if database is not None:
+                if not replace:
+                    self._index = database.load_index()
+                    self._database = database
+                    self._songs_cache = self._read_songs_locked()
+                    self._bridge.library_changed.emit()
+                elif hasattr(database, "close"):
+                    try:
+                        database.close()
+                    except Exception:
+                        pass
             self._bridge.failed.emit(str(exc))
-        finally:
-            if cleanup and os.path.exists(folder):
-                shutil.rmtree(folder, ignore_errors=True)
-                with _ACTIVE_TMP_LOCK:
-                    _ACTIVE_TMP_DIRS.discard(folder)
 
     def list_songs(self) -> list[SongInfo]:
         return list(self._songs_cache)

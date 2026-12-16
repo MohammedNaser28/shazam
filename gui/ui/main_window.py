@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PySide6.QtCore import Qt
+import os
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget
 
@@ -182,6 +183,12 @@ class MainWindow(QMainWindow):
             self._active_op = None
             self.library_page.set_building(False)
             self.library_page.set_needs_rebuild(False)
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            db_path = getattr(self.backend, "db_path", None)
+            if db_path and os.path.isfile(db_path):
+                QSettings("SonarID", "SonarID").setValue(
+                    "library/last_db_path", os.path.abspath(db_path)
+                )
         self.refresh_library()
 
     def _on_evaluation_done(self, result) -> None:

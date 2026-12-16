@@ -68,11 +68,14 @@ def main():
     b = sub.add_parser("build");    b.add_argument("songs_folder"); b.add_argument("db_path"); b.set_defaults(func=cmd_build)
     i = sub.add_parser("identify"); i.add_argument("clip");         i.add_argument("db_path"); i.set_defaults(func=cmd_identify)
 
-    g = sub.add_parser("gui");      g.add_argument("db_path", nargs="?", default="db.sqlite"); g.set_defaults(func=cmd_gui)
+    g = sub.add_parser("gui");      g.add_argument("db_path", nargs="?", default=None); g.set_defaults(func=cmd_gui)
 
     e = sub.add_parser("export");      e.add_argument("db_path");     e.add_argument("out_path");  e.set_defaults(func=cmd_export)
     im = sub.add_parser("import");     im.add_argument("export_path"); im.add_argument("db_path"); im.add_argument("--force", action="store_true"); im.set_defaults(func=cmd_import)
     ei = sub.add_parser("export-info"); ei.add_argument("export_path"); ei.set_defaults(func=cmd_export_info)
+
+    if len(sys.argv) <= 1:
+        sys.exit(cmd_gui(argparse.Namespace(db_path=None)))
 
     args = parser.parse_args()
     try:
