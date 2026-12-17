@@ -120,8 +120,6 @@ class LibraryPage(QWidget):
     addSongsRequested = Signal(list)
     openLibraryRequested = Signal(str)
     buildFolderRequested = Signal(str, str)
-    exportLibraryRequested = Signal(str)
-    importLibraryRequested = Signal(str, str)
     rebuildRequested = Signal()
 
     def __init__(self, parent=None):
@@ -154,17 +152,6 @@ class LibraryPage(QWidget):
         self.btn_open.setCursor(Qt.PointingHandCursor)
         self.btn_open.clicked.connect(self._on_open_clicked)
 
-        self.btn_import = QPushButton("Import…")
-        self.btn_import.setAccessibleName("Import library from export archive")
-        self.btn_import.setCursor(Qt.PointingHandCursor)
-        self.btn_import.clicked.connect(self._on_import_clicked)
-
-        self.btn_export = QPushButton("Export…")
-        self.btn_export.setAccessibleName("Export library to portable archive")
-        self.btn_export.setCursor(Qt.PointingHandCursor)
-        self.btn_export.setEnabled(False)
-        self.btn_export.clicked.connect(self._on_export_clicked)
-
         self.btn_build_folder = QPushButton("Build folder…")
         self.btn_build_folder.setAccessibleName("Build library from folder")
         self.btn_build_folder.setCursor(Qt.PointingHandCursor)
@@ -177,8 +164,6 @@ class LibraryPage(QWidget):
 
         header.addLayout(title_col, 1)
         header.addWidget(self.btn_open, 0, Qt.AlignBottom)
-        header.addWidget(self.btn_import, 0, Qt.AlignBottom)
-        header.addWidget(self.btn_export, 0, Qt.AlignBottom)
         header.addWidget(self.btn_build_folder, 0, Qt.AlignBottom)
         header.addWidget(self.btn_add, 0, Qt.AlignBottom)
         root.addLayout(header)
@@ -297,18 +282,12 @@ class LibraryPage(QWidget):
         self.btn_open_empty.setCursor(Qt.PointingHandCursor)
         self.btn_open_empty.clicked.connect(self._on_open_clicked)
 
-        self.btn_import_empty = QPushButton("Import…")
-        self.btn_import_empty.setAccessibleName("Import library from export archive")
-        self.btn_import_empty.setCursor(Qt.PointingHandCursor)
-        self.btn_import_empty.clicked.connect(self._on_import_clicked)
-
         self.btn_add_empty = QPushButton("Add songs")
         self.btn_add_empty.setAccessibleName("Add songs to empty library")
         self.btn_add_empty.setCursor(Qt.PointingHandCursor)
         self.btn_add_empty.clicked.connect(self._on_add_clicked)
 
         empty_btns.addWidget(self.btn_open_empty)
-        empty_btns.addWidget(self.btn_import_empty)
         empty_btns.addWidget(self.btn_add_empty)
 
         c_layout.addWidget(title)
@@ -380,47 +359,17 @@ class LibraryPage(QWidget):
         if db_path:
             self.buildFolderRequested.emit(folder, db_path)
 
-    def _on_export_clicked(self) -> None:
-        default_export = "db_export.sql"
-        if getattr(sys, "frozen", False):
-            docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
-            default_export = str((Path(docs) if docs else Path.home()) / "db_export.sql")
-        out_path, _ = QFileDialog.getSaveFileName(
-            self, "Export library database", default_export, "SQL Export (*.sql *.sql.gz)"
-        )
-        if out_path:
-            self.status_label.hide()
-            self.error_label.hide()
-            self.exportLibraryRequested.emit(out_path)
-
-    def _on_import_clicked(self) -> None:
-        export_path, _ = QFileDialog.getOpenFileName(
-            self, "Import library database", "", "SQL Export (*.sql *.sql.gz)"
-        )
-        if not export_path:
-            return
-        db_path, _ = QFileDialog.getSaveFileName(
-            self, "Save imported SQLite database as", self._default_save_db_path(), "SQLite (*.sqlite *.db)"
-        )
-        if db_path:
-            self.status_label.hide()
-            self.error_label.hide()
-            self.importLibraryRequested.emit(export_path, db_path)
-
     def _sync_buttons(self) -> None:
         enabled = not (self._loading or self._building)
         for btn in (
             self.btn_open,
-            self.btn_import,
             self.btn_build_folder,
             self.btn_add,
             self.btn_open_empty,
-            self.btn_import_empty,
             self.btn_add_empty,
             self.btn_rebuild,
         ):
             btn.setEnabled(enabled)
-        self.btn_export.setEnabled(enabled and len(self._songs) > 0)
 
     def _update_subtitle(self) -> None:
         if self._loading:

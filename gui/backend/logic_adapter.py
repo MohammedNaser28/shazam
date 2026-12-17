@@ -150,7 +150,6 @@ class _Bridge(QObject):
     failed = Signal(str)
     library_changed = Signal()
     library_loading = Signal(bool)
-    transfer_done = Signal(str)
     evaluation_done = Signal(object)
 
 
@@ -183,7 +182,6 @@ class LogicBackend(FingerprintBackend):
         self._bridge.failed.connect(self.failed)
         self._bridge.library_changed.connect(self.library_changed)
         self._bridge.library_loading.connect(self.library_loading)
-        self._bridge.transfer_done.connect(self.transfer_done)
         self._bridge.evaluation_done.connect(self.evaluation_done)
 
         if self.db_path and os.path.exists(self.db_path):
@@ -440,53 +438,6 @@ class LogicBackend(FingerprintBackend):
             return
         self._cancel_event.clear()
         self._submit(self._build_from_paths_task, files, False, db_path)
-
-    def export_library(self, out_path: str) -> None:
-        if not out_path:
-            return
-        self._submit(self._export_task, out_path)
-
-    def _export_task(self, out_path: str) -> None:
-        try:
-            from logic.database.transfer import export_database
-
-            if not self.db_path or not os.path.isfile(self.db_path):
-                self._bridge.failed.emit("No library database file exists to export.")
-                return
-            counts = export_database(self.db_path, out_path)
-            size_mb = os.path.getsize(out_path) / (1024.0 * 1024.0)
-            summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
-            self._bridge.transfer_done.emit(
-                f"Exported to {os.path.basename(out_path)} ({summary} · {size_mb:.2f} MB)"
-            )
-        except Exception as exc:
-            self._bridge.failed.emit(_friendly_db_error(exc))
-
-    def import_library(self, export_path: str, db_path: str) -> None:
-        if not export_path or not db_path:
-            return
-        self._loading_db = True
-        self._bridge.library_loading.emit(True)
-        self._submit(self._import_task, export_path, db_path)
-
-    def _import_task(self, export_path: str, db_path: str) -> None:
-        prev_db_path = self.db_path
-        try:
-            from logic.database.transfer import import_database
-
-            self._close_database()
-            counts = import_database(export_path, db_path, overwrite=True)
-            self._open_db_task(db_path)
-            summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
-            self._bridge.transfer_done.emit(
-                f"Imported {os.path.basename(export_path)} → {os.path.basename(db_path)} ({summary})"
-            )
-        except Exception as exc:
-            if self._database is None:
-                self._reopen_previous_db(prev_db_path)
-            self._loading_db = False
-            self._bridge.library_loading.emit(False)
-            self._bridge.failed.emit(_friendly_db_error(exc))
 
     def rebuild_library(self, params: Params) -> None:
         if self._song_paths:

@@ -50,7 +50,6 @@ hiddenimports = [
     "logic.database.database",
     "logic.database.index",
     "logic.database.storage",
-    "logic.database.transfer",
     "logic.dsp",
     "logic.fingerprint",
     "logic.fingerprint.extractor",
