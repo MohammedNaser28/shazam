@@ -194,7 +194,6 @@ def backup_sqlite_database(
     dst_path: str | os.PathLike[str],
     source_conn: sqlite3.Connection | None = None,
 ) -> None:
-    """Create an online SQLite backup using sqlite3.Connection.backup()."""
     src = Path(src_path)
     dst = Path(dst_path)
     if not src.is_file() and source_conn is None:
@@ -241,10 +240,7 @@ def restore_sqlite_database(
     backup_path: str | os.PathLike[str],
     target_path: str | os.PathLike[str],
 ) -> tuple[int, int]:
-    """Validate backup_path and safely restore it to target_path via SQLite Backup API.
 
-    Caller must close any active connections to target_path before calling this.
-    """
     counts = validate_sqlite_backup(backup_path)
     src = Path(backup_path)
     dst = Path(target_path)
