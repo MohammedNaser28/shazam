@@ -6,3 +6,4 @@ numpy
 
 # Audio loading and conversion (backend)
 soundfile
+imageio-ffmpeg

@@ -42,7 +42,18 @@ def _find_ffmpeg() -> str | None:
     for path in candidates:
         if os.path.isfile(path):
             return path
-    return shutil.which("ffmpeg")
+    which = shutil.which("ffmpeg")
+    if which:
+        return which
+    try:
+        import imageio_ffmpeg
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and os.path.isfile(exe):
+            return exe
+    except Exception:
+        pass
+    return None
 
 
 def _convert_with_ffmpeg(src_path: str, wav_path: str) -> None:
@@ -51,7 +62,12 @@ def _convert_with_ffmpeg(src_path: str, wav_path: str) -> None:
         raise RuntimeError(
             "Cannot decode non-WAV audio: neither pydub nor ffmpeg is available."
         )
-    run_kwargs = {"capture_output": True, "text": True}
+    run_kwargs = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
     if os.name == "nt":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(
