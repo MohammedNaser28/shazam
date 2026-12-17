@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 import zlib
 from typing import IO
 
@@ -306,6 +307,23 @@ def _validate_chunk(chunk: str) -> list[str]:
     return out
 
 
+def _replace_with_retry(
+    src: Path, dst: Path, retries: int = 5, delay: float = 0.1
+) -> None:
+    """Atomically replace dst with src, retrying brief Windows file-lock errors."""
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if attempt == retries - 1:
+                raise TransferError(
+                    f"Could not replace '{dst.name}' because it is in use by another process. "
+                    "Close the database in the app and try again."
+                ) from exc
+            time.sleep(delay)
+
+
 def export_database(
     db_path: str | os.PathLike[str],
     out_path: str | os.PathLike[str],
@@ -338,7 +356,7 @@ def export_database(
                 f.write(stmt)
                 f.write("\n")
 
-        os.replace(tmp_out, out)
+        _replace_with_retry(tmp_out, out)
         return counts
     except TransferError:
         if tmp_out.exists():
@@ -440,20 +458,19 @@ def import_database(
 
         conn.close()
         conn = None
-        os.replace(tmp_db, dst)
+        _replace_with_retry(tmp_db, dst)
         return expected_counts
     except TransferError:
-        if conn is not None:
-            conn.close()
         if tmp_db.exists():
             tmp_db.unlink(missing_ok=True)
         raise
     except (OSError, UnicodeDecodeError, EOFError, zlib.error, sqlite3.Error, ValueError) as exc:
-        if conn is not None:
-            conn.close()
         if tmp_db.exists():
             tmp_db.unlink(missing_ok=True)
         raise TransferError(f"Failed importing '{export_path}': {exc}") from exc
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _format_counts(counts: dict[str, int], archive_path: str | os.PathLike[str]) -> str:

@@ -104,3 +104,7 @@ class TrackDatabase:
         for rid, *_ in self.db.select_recitations():
             self.index.add_recitation_fingerprints(rid, [(h, int(t)) for h, t in self.storage.get_fingerprints(rid)])
         return self.index
+
+    def close(self):
+        if getattr(self, "db", None) is not None:
+            self.db.close()

@@ -11,26 +11,34 @@ from .identify import identify, QUERY_SECONDS
 
 def build_database(songs_folder, db_path, progress=None):
     database = TrackDatabase(db_path)
-    files = sorted(f for f in os.listdir(songs_folder) if f.lower().endswith((".wav", ".mp3")))
+    try:
+        files = sorted(f for f in os.listdir(songs_folder) if f.lower().endswith((".wav", ".mp3")))
 
-    for i, name in enumerate(files):
-        path = os.path.join(songs_folder, name)
-        samples = load_audio(path)
-        fingerprints = fingerprint_spectrogram(stft(samples))
+        for i, name in enumerate(files):
+            path = os.path.join(songs_folder, name)
+            samples = load_audio(path)
+            fingerprints = fingerprint_spectrogram(stft(samples))
 
-        # TODO(Member 4): اضبطي السطرين دول على توقيع add_track / add_fingerprints الحقيقي
-        track_id = database.add_track(path)
-        database.add_fingerprints(track_id, fingerprints)
+            # TODO(Member 4): اضبطي السطرين دول على توقيع add_track / add_fingerprints الحقيقي
+            track_id = database.add_track(path)
+            database.add_fingerprints(track_id, fingerprints)
 
-        if progress:
-            progress(i + 1, len(files), name)
+            if progress:
+                progress(i + 1, len(files), name)
 
-    return database.load_index(), database
+        return database.load_index(), database
+    except Exception:
+        database.close()
+        raise
 
 
 def load_database(db_path):
     database = TrackDatabase(db_path)
-    return database.load_index(), database
+    try:
+        return database.load_index(), database
+    except Exception:
+        database.close()
+        raise
 
 
 def add_noise(samples, snr_db, rng):
