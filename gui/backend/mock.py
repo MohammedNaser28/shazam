@@ -11,6 +11,7 @@ from ..models import (
     AudioPreview,
     EvaluationLevel,
     EvaluationResult,
+    FingerprintSample,
     MatchResult,
     Params,
     SongInfo,
@@ -73,6 +74,32 @@ def make_sample_spectrogram(n_bins: int = 48, n_frames: int = 80) -> tuple[np.nd
         f_idx = int((1.0 - (0.08 + (_rnd(p * 11 + 2) ** 1.6) * 0.85)) * (n_bins - 1))
         peaks.append((t_idx, f_idx))
     return spec, peaks
+
+
+def make_sample_fingerprints(
+    peaks: list[tuple[int, int]], limit: int = 8
+) -> list[FingerprintSample]:
+    """Build deterministic synthetic fingerprint samples matching the bit-packed hash layout."""
+    ordered = sorted(peaks)
+    samples: list[FingerprintSample] = []
+    for idx, (t1, f1) in enumerate(ordered):
+        for t2, f2 in ordered[idx + 1 :]:
+            dt = t2 - t1
+            if dt <= 0:
+                continue
+            hash_key = ((f1 & 0x3FF) << 22) | ((f2 & 0x3FF) << 12) | (dt & 0xFFF)
+            samples.append(
+                FingerprintSample(
+                    anchor_frame=t1,
+                    f1=f1 & 0x3FF,
+                    f2=f2 & 0x3FF,
+                    dt=dt & 0xFFF,
+                    hash_key=hash_key,
+                )
+            )
+            if len(samples) >= limit:
+                return samples
+    return samples
 
 
 class MockBackend(FingerprintBackend):
@@ -164,6 +191,7 @@ class MockBackend(FingerprintBackend):
             self._op_kind = None
             self.progress.emit(100, "Step 4 of 4 · searching for a match")
             spec, peaks = make_sample_spectrogram()
+            sample_fps = make_sample_fingerprints(peaks)
             win = window or (42.0, 45.0)
             name = os.path.basename(path)
             if "nomatch" in name.lower():
@@ -182,6 +210,10 @@ class MockBackend(FingerprintBackend):
                         waveform=make_sample_waveform(96),
                         window=win,
                         matched=False,
+                        votes=7,
+                        peak_count=len(peaks),
+                        fingerprint_count=96,
+                        sample_fingerprints=sample_fps,
                     )
                 )
                 return
@@ -201,6 +233,10 @@ class MockBackend(FingerprintBackend):
                     waveform=make_sample_waveform(96),
                     window=win,
                     matched=True,
+                    votes=78,
+                    peak_count=len(peaks),
+                    fingerprint_count=96,
+                    sample_fingerprints=sample_fps,
                 )
             )
 
