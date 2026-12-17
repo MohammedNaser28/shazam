@@ -19,6 +19,7 @@ from ..models import (
     AudioPreview,
     EvaluationLevel,
     EvaluationResult,
+    FingerprintSample,
     MatchResult,
     Params,
     SongInfo,
@@ -334,7 +335,10 @@ class LogicBackend(FingerprintBackend):
         try:
             from logic.audio.preprocessing import load_and_preprocess
             from logic.config import SAMPLE_RATE
-            from logic.recognition.identify import identify as logic_identify
+            from logic.dsp import stft
+            from logic.fingerprint.extractor import find_peaks
+            from logic.fingerprint.generator import create_fingerprints
+            from logic.recognition.matcher import MatchResult as LogicMatchResult, match
             from logic.recognition.pipeline import add_noise
 
             if self._database is None or self._index is None or self._database.count() == 0:
@@ -373,7 +377,26 @@ class LogicBackend(FingerprintBackend):
                 return
             self._bridge.progress.emit(45, "Step 2 of 4 · processing (FFT / STFT)")
 
-            res = logic_identify(clip, self._index, self._database)
+            query_start = time.perf_counter()
+            self._index.reset_timing()
+
+            spec = stft(clip)
+            if self._cancel_event.is_set():
+                return
+            self._bridge.progress.emit(70, "Step 3 of 4 · picking peaks & generating hashes")
+
+            peaks = find_peaks(spec)
+            fingerprints = create_fingerprints(peaks)
+            if self._cancel_event.is_set():
+                return
+            self._bridge.progress.emit(90, "Step 4 of 4 · searching for a match")
+
+            if not fingerprints:
+                res = LogicMatchResult(False, None, None, 0, 0.0, None)
+            else:
+                res = match(fingerprints, self._index, self._database)
+            query_time_s = time.perf_counter() - query_start
+
             if self._cancel_event.is_set():
                 return
             self._bridge.progress.emit(100, "Step 4 of 4 · searching for a match")
@@ -389,20 +412,35 @@ class LogicBackend(FingerprintBackend):
                 if getattr(res, "avg_hash_lookup_seconds", None) is not None
                 else None
             )
+            peak_coords = [(int(p.frame), int(p.freq_bin)) for p in peaks]
+            sample_fps = [
+                FingerprintSample(
+                    anchor_frame=int(fp.anchor_frame),
+                    f1=(int(fp.hash_key) >> 22) & 0x3FF,
+                    f2=(int(fp.hash_key) >> 12) & 0x3FF,
+                    dt=int(fp.hash_key) & 0xFFF,
+                    hash_key=int(fp.hash_key),
+                )
+                for fp in fingerprints[:8]
+            ]
             mapped = MatchResult(
                 title=res.title,
                 track_index=res.track_id,
                 track_count=track_count,
                 offset_seconds=res.offset_seconds,
                 confidence=res.confidence,
-                query_time_s=getattr(res, "query_processing_seconds", None),
+                query_time_s=query_time_s,
                 db_match_time_ms=db_ms,
                 avg_hash_lookup_us=avg_us,
-                spectrogram=None,
-                peaks=None,
+                spectrogram=spec.T,
+                peaks=peak_coords,
                 waveform=bars,
                 window=(win_start, win_end),
                 matched=bool(res.matched),
+                votes=int(res.votes),
+                peak_count=len(peaks),
+                fingerprint_count=len(fingerprints),
+                sample_fingerprints=sample_fps,
             )
             self._bridge.identified.emit(mapped)
         except Exception as exc:

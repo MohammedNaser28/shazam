@@ -37,6 +37,17 @@ class AudioPreview:
     window: tuple[float, float] = (0.0, 3.0)
 
 
+@dataclass(frozen=True)
+class FingerprintSample:
+    """Representative fingerprint decoded for Identify view display."""
+
+    anchor_frame: int
+    f1: int
+    f2: int
+    dt: int
+    hash_key: int
+
+
 @dataclass
 class MatchResult:
     """Result returned by FingerprintBackend.identify."""
@@ -54,6 +65,10 @@ class MatchResult:
     waveform: np.ndarray | None
     window: tuple[float, float]
     matched: bool = True
+    votes: int | None = None
+    peak_count: int | None = None
+    fingerprint_count: int | None = None
+    sample_fingerprints: list[FingerprintSample] | None = None
 
 
 @dataclass

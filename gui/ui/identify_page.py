@@ -4,14 +4,19 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSlider,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+
+from logic.config import HOP_SIZE, SAMPLE_RATE
 
 from ..models import AudioPreview, MatchResult, Params
 from .widgets import SpectrogramWidget, StatBlock, ThinBar, WaveformWidget, format_mmss, hairline
@@ -200,6 +205,11 @@ class IdentifyPage(QWidget):
         layout.setSpacing(0)
         layout.addWidget(hairline())
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(0, 40, 0, 0)
@@ -244,11 +254,48 @@ class IdentifyPage(QWidget):
         spec_layout.setContentsMargins(0, 40, 0, 0)
         spec_layout.setSpacing(12)
         self.spectrogram = SpectrogramWidget()
-        spec_caption = QLabel("Spectrogram of the clip. White dots are the peaks used to build hashes.")
-        spec_caption.setObjectName("caption")
+        self.spec_caption = QLabel("Spectrogram of the clip. White dots are the peaks used to build hashes.")
+        self.spec_caption.setObjectName("caption")
         spec_layout.addWidget(self.spectrogram)
-        spec_layout.addWidget(spec_caption)
+        spec_layout.addWidget(self.spec_caption)
         body_layout.addWidget(self.spec_section)
+
+        self.hash_section = QWidget()
+        hash_outer = QVBoxLayout(self.hash_section)
+        hash_outer.setContentsMargins(0, 32, 0, 0)
+        hash_outer.setSpacing(16)
+        hash_outer.addWidget(hairline())
+
+        hash_header = QHBoxLayout()
+        hash_header.setSpacing(12)
+        hash_title = QLabel("Generated fingerprints")
+        hash_title.setObjectName("muted14")
+        self.hash_summary = QLabel("")
+        self.hash_summary.setObjectName("caption")
+        hash_header.addWidget(hash_title)
+        hash_header.addStretch(1)
+        hash_header.addWidget(self.hash_summary)
+        hash_outer.addLayout(hash_header)
+
+        self.hash_grid = QGridLayout()
+        self.hash_grid.setContentsMargins(0, 0, 0, 0)
+        self.hash_grid.setHorizontalSpacing(24)
+        self.hash_grid.setVerticalSpacing(6)
+        for col, heading in enumerate(("Anchor", "Freq pair (f₁ → f₂)", "Δt", "Hash")):
+            lbl = QLabel(heading)
+            lbl.setObjectName("caption")
+            self.hash_grid.addWidget(lbl, 0, col)
+        self._hash_rows: list[tuple[QLabel, QLabel, QLabel, QLabel]] = []
+        for row_idx in range(1, 9):
+            cells = tuple(QLabel("") for _ in range(4))
+            for col, cell in enumerate(cells):
+                cell.setObjectName("mono" if col == 3 else "monoMuted")
+                cell.hide()
+                self.hash_grid.addWidget(cell, row_idx, col)
+            self._hash_rows.append(cells)
+        self.hash_grid.setColumnStretch(3, 1)
+        hash_outer.addLayout(self.hash_grid)
+        body_layout.addWidget(self.hash_section)
 
         self.timing_section = QWidget()
         timing_outer = QVBoxLayout(self.timing_section)
@@ -277,9 +324,10 @@ class IdentifyPage(QWidget):
         again_row.addWidget(self.btn_search_again)
         again_row.addStretch(1)
         body_layout.addLayout(again_row)
+        body_layout.addStretch(1)
 
-        layout.addWidget(body)
-        layout.addStretch(1)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
         return page
 
     def _open_file_dialog(self) -> None:
@@ -382,6 +430,7 @@ class IdentifyPage(QWidget):
             self.result_sub.setText("No matching song found in the library.")
             self.conf_box.hide()
             self.spec_section.hide()
+            self.hash_section.hide()
             self.timing_section.hide()
             self.stack.setCurrentIndex(2)
             return
@@ -403,10 +452,12 @@ class IdentifyPage(QWidget):
                 if result.track_index is not None
                 else f"{result.track_count} tracks"
             )
+            parts = [track_part]
             if result.offset_seconds is not None:
-                self.result_sub.setText(f"{track_part} · clip starts at {format_mmss(result.offset_seconds)}")
-            else:
-                self.result_sub.setText(track_part)
+                parts.append(f"clip starts at {format_mmss(result.offset_seconds)}")
+            if result.votes is not None:
+                parts.append(f"{result.votes} votes")
+            self.result_sub.setText(" · ".join(parts))
         else:
             self.result_tag.setText("No match")
             self.result_title.setText("No confident match")
@@ -425,10 +476,53 @@ class IdentifyPage(QWidget):
 
         if result.spectrogram is not None:
             self.spectrogram.set_data(result.spectrogram, result.peaks)
+            if result.peak_count is not None and result.fingerprint_count is not None:
+                self.spec_caption.setText(
+                    f"Spectrogram of the clip · {result.peak_count} peaks detected (white dots) · "
+                    f"{result.fingerprint_count} hashes generated."
+                )
+            elif result.peaks is not None:
+                self.spec_caption.setText(
+                    f"Spectrogram of the clip · {len(result.peaks)} peaks detected (white dots)."
+                )
+            else:
+                self.spec_caption.setText(
+                    "Spectrogram of the clip. White dots are the peaks used to build hashes."
+                )
             self.spec_section.show()
         else:
             self.spectrogram.clear()
             self.spec_section.hide()
+
+        samples = list(result.sample_fingerprints or [])[:8]
+        if samples:
+            total_fps = (
+                result.fingerprint_count
+                if result.fingerprint_count is not None
+                else len(samples)
+            )
+            self.hash_summary.setText(f"Showing {len(samples)} of {total_fps}")
+            frame_step_s = HOP_SIZE / float(SAMPLE_RATE)
+            for idx, row_cells in enumerate(self._hash_rows):
+                if idx < len(samples):
+                    fp = samples[idx]
+                    anchor_s = fp.anchor_frame * frame_step_s
+                    dt_ms = fp.dt * frame_step_s * 1000.0
+                    row_cells[0].setText(f"frame {fp.anchor_frame} ({anchor_s:.2f} s)")
+                    row_cells[1].setText(f"bin {fp.f1} → {fp.f2}")
+                    row_cells[2].setText(f"{fp.dt} frames ({dt_ms:.0f} ms)")
+                    row_cells[3].setText(f"0x{fp.hash_key:08X} ({fp.hash_key})")
+                    for cell in row_cells:
+                        cell.show()
+                else:
+                    for cell in row_cells:
+                        cell.hide()
+            self.hash_section.show()
+        else:
+            for row_cells in self._hash_rows:
+                for cell in row_cells:
+                    cell.hide()
+            self.hash_section.hide()
 
         has_timing = (
             self._params.show_timing
