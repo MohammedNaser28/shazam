@@ -1,4 +1,4 @@
-"""Shared dataclasses for Sonar ID GUI and backends."""
+"""Shared dataclasses for Shazam GUI and backends."""
 from __future__ import annotations
 
 from dataclasses import dataclass

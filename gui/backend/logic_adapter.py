@@ -27,13 +27,13 @@ from .base import FingerprintBackend
 
 CLIP_SECONDS = QUERY_SECONDS
 WAVEFORM_BARS = 96
-_TMP_PREFIXES = ("sonar_preview_", "sonar_identify_", "sonar_build_", "sonar_eval_", "sonar_wav_")
+_TMP_PREFIXES = ("shazam_preview_", "shazam_identify_", "shazam_build_", "shazam_eval_", "shazam_wav_")
 _ACTIVE_TMP_DIRS: set[str] = set()
 _ACTIVE_TMP_LOCK = threading.Lock()
 
 
 def _tmp_root() -> str:
-    env_dir = os.environ.get("SONAR_TMPDIR")
+    env_dir = os.environ.get("SHAZAM_TMPDIR")
     root = env_dir if env_dir else tempfile.gettempdir()
     try:
         os.makedirs(root, exist_ok=True)
@@ -59,7 +59,7 @@ def _make_tmp_dir(prefix: str) -> str:
 
 def _cleanup_stale_tmp() -> None:
     roots = {tempfile.gettempdir()}
-    env_dir = os.environ.get("SONAR_TMPDIR")
+    env_dir = os.environ.get("SHAZAM_TMPDIR")
     if env_dir:
         roots.add(env_dir)
     with _ACTIVE_TMP_LOCK:
@@ -173,7 +173,7 @@ class LogicBackend(FingerprintBackend):
         self._cancel_event = threading.Event()
         _cleanup_stale_tmp()
         # Single-worker executor keeps SQLite connections thread-affine.
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sonar-logic")
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shazam-logic")
 
         self._bridge = _Bridge()
         self._bridge.progress.connect(self.progress)
@@ -286,7 +286,7 @@ class LogicBackend(FingerprintBackend):
             from logic.audio.preprocessing import load_and_preprocess
             from logic.config import SAMPLE_RATE
 
-            with _managed_tmp_dir("sonar_preview_") as tmp_dir:
+            with _managed_tmp_dir("shazam_preview_") as tmp_dir:
                 sr, preprocessed = load_and_preprocess(
                     path, target_sr=int(SAMPLE_RATE), wav_dir=tmp_dir
                 )
@@ -350,7 +350,7 @@ class LogicBackend(FingerprintBackend):
                 sr = self._cached_sr
                 bars = self._cached_waveform
             else:
-                with _managed_tmp_dir("sonar_identify_") as tmp_dir:
+                with _managed_tmp_dir("shazam_identify_") as tmp_dir:
                     sr, preprocessed = load_and_preprocess(
                         path, target_sr=int(SAMPLE_RATE), wav_dir=tmp_dir
                     )
@@ -591,7 +591,7 @@ class LogicBackend(FingerprintBackend):
                     int(base + 0.05 * span),
                     f"Step 1 of 4 · loading audio ({name})",
                 )
-                with _managed_tmp_dir("sonar_wav_") as wav_tmp:
+                with _managed_tmp_dir("shazam_wav_") as wav_tmp:
                     _sr, preprocessed = load_and_preprocess(
                         path, target_sr=int(SAMPLE_RATE), wav_dir=wav_tmp
                     )
@@ -719,7 +719,7 @@ class LogicBackend(FingerprintBackend):
 
             tracks = {}
             for i, p in enumerate(track_paths):
-                with _managed_tmp_dir("sonar_eval_") as tmp_dir:
+                with _managed_tmp_dir("shazam_eval_") as tmp_dir:
                     tracks[i + 1] = np.asarray(
                         load_and_preprocess(
                             p, target_sr=int(SAMPLE_RATE), wav_dir=tmp_dir

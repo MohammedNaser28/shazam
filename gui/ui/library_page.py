@@ -369,7 +369,7 @@ class LibraryPage(QWidget):
         if not getattr(sys, "frozen", False):
             return "db.sqlite"
         base = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
-        data_dir = (Path(base) if base else (Path.home() / ".local" / "share")) / "SonarID"
+        data_dir = (Path(base) if base else (Path.home() / ".local" / "share")) / "Shazam"
         data_dir.mkdir(parents=True, exist_ok=True)
         return str(data_dir / "db.sqlite")
 

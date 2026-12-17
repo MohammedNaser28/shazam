@@ -29,7 +29,7 @@ class MainWindow(QMainWindow):
         self.params = params or SettingsDialog.load_params()
         self._active_op: str | None = None
 
-        self.setWindowTitle("Sonar ID")
+        self.setWindowTitle("Shazam")
         self.resize(*WINDOW_DEFAULT_SIZE)
         self.setMinimumSize(*WINDOW_MIN_SIZE)
         self.setAcceptDrops(True)
@@ -198,7 +198,7 @@ class MainWindow(QMainWindow):
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
             db_path = getattr(self.backend, "db_path", None)
             if db_path and os.path.isfile(db_path):
-                QSettings("SonarID", "SonarID").setValue(
+                QSettings("Shazam", "Shazam").setValue(
                     "library/last_db_path", os.path.abspath(db_path)
                 )
         self.refresh_library()

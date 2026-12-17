@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Sonar ID
+Name=Shazam
 Comment=Audio fingerprinting and Quran recitation recognition
-Exec=SonarID
-Icon=sonar_id
+Exec=Shazam
+Icon=shazam
 Categories=AudioVideo;Audio;
 Terminal=false

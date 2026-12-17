@@ -46,7 +46,7 @@ def _make_m1_loader():
 
     def _wrapped_load_audio(path: str) -> np.ndarray:
         try:
-            with tempfile.TemporaryDirectory(prefix="sonar_wav_") as wav_tmp:
+            with tempfile.TemporaryDirectory(prefix="shazam_wav_") as wav_tmp:
                 if load_and_preprocess is not None:
                     _sr, samples = load_and_preprocess(
                         path, target_sr=SAMPLE_RATE, wav_dir=wav_tmp

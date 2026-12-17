@@ -1,4 +1,4 @@
-"""Custom painted widgets and UI helpers for Sonar ID."""
+"""Custom painted widgets and UI helpers for Shazam."""
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, QSize, Qt

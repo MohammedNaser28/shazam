@@ -1,1 +1,1 @@
-"""UI package for Sonar ID."""
+"""UI package for Shazam."""

@@ -1,4 +1,4 @@
-"""Abstract backend contract for Sonar ID."""
+"""Abstract backend contract for Shazam."""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal

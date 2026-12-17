@@ -1,4 +1,4 @@
-"""Design tokens, bundled font loader, and QSS stylesheet loader for Sonar ID."""
+"""Design tokens, bundled font loader, and QSS stylesheet loader for Shazam."""
 from __future__ import annotations
 
 from pathlib import Path

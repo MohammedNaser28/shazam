@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Sonar ID (--onedir windowed bundle with assets, schema, and ffmpeg)."""
+"""PyInstaller spec for Shazam (--onedir windowed bundle with assets, schema, and ffmpeg)."""
 from __future__ import annotations
 
 import os
@@ -18,7 +18,7 @@ binaries = [(ffmpeg_path, "bin")] if os.path.isfile(ffmpeg_path) else []
 
 icon_path = os.path.join(
     SPECPATH,
-    "sonar_id.ico" if sys.platform.startswith("win") else "sonar_id.png",
+    "shazam.ico" if sys.platform.startswith("win") else "shazam.png",
 )
 icon = icon_path if os.path.isfile(icon_path) else None
 
@@ -84,7 +84,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="SonarID",
+    name="Shazam",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -99,5 +99,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="SonarID",
+    name="Shazam",
 )

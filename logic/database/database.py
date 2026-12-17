@@ -177,7 +177,7 @@ def validate_sqlite_backup(backup_path: str | os.PathLike[str]) -> tuple[int, in
         }
         if not {"Recitations", "Fingerprints"}.issubset(tables):
             raise ValueError(
-                "Selected SQLite file does not contain Sonar ID library tables."
+                "Selected SQLite file does not contain Shazam library tables."
             )
         n_tracks = int(conn.execute("SELECT COUNT(*) FROM Recitations").fetchone()[0])
         n_fps = int(conn.execute("SELECT COUNT(*) FROM Fingerprints").fetchone()[0])

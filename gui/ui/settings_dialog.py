@@ -200,7 +200,7 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def load_params() -> Params:
-        s = QSettings("SonarID", "SonarID")
+        s = QSettings("Shazam", "Shazam")
         return Params(
             sample_rate=int(s.value("audio/sample_rate", 11025)),
             window_size=int(s.value("audio/window_size", 1024)),
@@ -211,7 +211,7 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def save_params(params: Params) -> None:
-        s = QSettings("SonarID", "SonarID")
+        s = QSettings("Shazam", "Shazam")
         s.setValue("audio/sample_rate", params.sample_rate)
         s.setValue("audio/window_size", params.window_size)
         s.setValue("audio/hop_size", params.hop_size)
