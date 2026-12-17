@@ -1,8 +1,4 @@
-"""
-python main.py build data/songs db.sqlite
-python main.py identify clip.wav db.sqlite
-python main.py gui db.sqlite          (needs: pip install PySide6)
-"""
+
 import argparse
 import os
 import sys
