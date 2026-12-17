@@ -499,5 +499,10 @@ class LibraryPage(QWidget):
     def show_error(self, message: str) -> None:
         self.set_building(False)
         self.status_label.hide()
+        if "WinError 32" in message or "being used by another process" in message:
+            message = (
+                "Database file is in use by another process — "
+                "close any program using it and try again."
+            )
         self.error_label.setText(message)
         self.error_label.show()

@@ -14,7 +14,11 @@ class RecitationDatabase:
     def __init__(self, db_path="quran_database.db"):
         self.db_path = db_path
         self.conn = sqlite3.connect(db_path)
-        self.create_tables()
+        try:
+            self.create_tables()
+        except Exception:
+            self.conn.close()
+            raise
 
     # CREATE
     def create_tables(self):
@@ -102,4 +106,5 @@ class RecitationDatabase:
         return self.select_recitations()
 
     def close(self):
-        self.conn.close()
+        if getattr(self, "conn", None) is not None:
+            self.conn.close()

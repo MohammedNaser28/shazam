@@ -7,6 +7,7 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget
 
+import gui
 from ..backend.base import FingerprintBackend
 from ..models import Params
 from ..theme import CONTENT_MAX_WIDTH, SIDE_PADDING, WINDOW_DEFAULT_SIZE, WINDOW_MIN_SIZE
@@ -59,7 +60,8 @@ class MainWindow(QMainWindow):
 
         self.pages.addWidget(self.identify_page)
         self.pages.addWidget(self.library_page)
-        self.pages.addWidget(self.evaluation_page)
+        if gui.SHOW_EVALUATION:
+            self.pages.addWidget(self.evaluation_page)
 
         col_layout.addWidget(self.top_bar)
         col_layout.addWidget(self.pages, 1)
@@ -98,11 +100,13 @@ class MainWindow(QMainWindow):
         self.backend.identified.connect(self._on_identified)
         self.backend.library_changed.connect(self._on_library_changed)
         self.backend.library_loading.connect(self._on_library_loading)
-        self.backend.transfer_done.connect(self.library_page.show_status)
+        self.backend.transfer_done.connect(self._on_transfer_done)
         self.backend.evaluation_done.connect(self._on_evaluation_done)
         self.backend.failed.connect(self._on_backend_failed)
 
     def switch_page(self, index: int) -> None:
+        if not (0 <= index < self.pages.count()):
+            return
         self.top_bar.set_current_index(index)
         self.pages.setCurrentIndex(index)
 
@@ -134,6 +138,7 @@ class MainWindow(QMainWindow):
         self.backend.add_songs(paths, self.params)
 
     def _on_open_library_requested(self, db_path: str) -> None:
+        self._active_op = "library"
         self.backend.open_library(db_path)
 
     def _on_build_folder_requested(self, folder: str, db_path: str) -> None:
@@ -142,9 +147,11 @@ class MainWindow(QMainWindow):
         self.backend.build_from_folder(folder, db_path)
 
     def _on_export_library_requested(self, out_path: str) -> None:
+        self._active_op = "library"
         self.backend.export_library(out_path)
 
     def _on_import_library_requested(self, export_path: str, db_path: str) -> None:
+        self._active_op = "library"
         self.backend.import_library(export_path, db_path)
 
     def _on_library_loading(self, loading: bool) -> None:
@@ -183,6 +190,8 @@ class MainWindow(QMainWindow):
             self._active_op = None
             self.library_page.set_building(False)
             self.library_page.set_needs_rebuild(False)
+        elif self._active_op == "library":
+            self._active_op = None
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
             db_path = getattr(self.backend, "db_path", None)
             if db_path and os.path.isfile(db_path):
@@ -190,6 +199,11 @@ class MainWindow(QMainWindow):
                     "library/last_db_path", os.path.abspath(db_path)
                 )
         self.refresh_library()
+
+    def _on_transfer_done(self, message: str) -> None:
+        if self._active_op == "library":
+            self._active_op = None
+        self.library_page.show_status(message)
 
     def _on_evaluation_done(self, result) -> None:
         if self._active_op == "eval":
@@ -199,7 +213,7 @@ class MainWindow(QMainWindow):
     def _on_backend_failed(self, message: str) -> None:
         op = self._active_op
         self._active_op = None
-        if op == "build":
+        if op in ("build", "library"):
             self.library_page.show_error(message)
         elif op == "eval":
             self.evaluation_page.show_error(message)

@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import threading
+import time
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
@@ -97,6 +98,33 @@ def _cleanup_all_active_tmp() -> None:
 atexit.register(_cleanup_all_active_tmp)
 
 
+def _friendly_db_error(exc: Exception) -> str:
+    msg = str(exc)
+    if (
+        isinstance(exc, PermissionError)
+        or getattr(exc, "winerror", None) == 32
+        or "WinError 32" in msg
+    ):
+        return (
+            "Database file is in use by another process — "
+            "close any program using it and try again."
+        )
+    return msg
+
+
+def _remove_with_retry(path: str, retries: int = 5, delay: float = 0.1) -> None:
+    for attempt in range(retries):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(delay)
+
+
 def _downsample_waveform(samples: np.ndarray, n_bars: int = WAVEFORM_BARS) -> np.ndarray | None:
     arr = np.asarray(samples, dtype=np.float64)
     if arr.ndim != 1 or len(arr) < n_bars:
@@ -169,17 +197,44 @@ class LogicBackend(FingerprintBackend):
     def _submit(self, fn, *args) -> Future:
         return self._pool.submit(fn, *args)
 
-    def _open_db_task(self, db_path: str) -> None:
-        self._loading_db = True
-        self._bridge.library_loading.emit(True)
+    def _close_database(self) -> None:
+        if self._database is not None:
+            close_fn = getattr(self._database, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+            else:
+                db_inner = getattr(self._database, "db", None)
+                if db_inner is not None and hasattr(db_inner, "close"):
+                    try:
+                        db_inner.close()
+                    except Exception:
+                        pass
+            self._database = None
+
+    def _reopen_previous_db(self, prev_db_path: str | None) -> None:
+        if not prev_db_path or not os.path.isfile(prev_db_path):
+            return
         try:
             from logic.recognition.pipeline import load_database
 
-            if self._database is not None and hasattr(self._database, "close"):
-                try:
-                    self._database.close()
-                except Exception:
-                    pass
+            index, database = load_database(prev_db_path)
+            self.db_path = prev_db_path
+            self._index = index
+            self._database = database
+        except Exception:
+            pass
+
+    def _open_db_task(self, db_path: str) -> None:
+        self._loading_db = True
+        self._bridge.library_loading.emit(True)
+        prev_db_path = self.db_path
+        try:
+            from logic.recognition.pipeline import load_database
+
+            self._close_database()
             index, database = load_database(db_path)
             self.db_path = db_path
             self._index = index
@@ -194,7 +249,8 @@ class LogicBackend(FingerprintBackend):
             self._songs_cache = self._read_songs_locked()
             self._bridge.library_changed.emit()
         except Exception as exc:
-            self._bridge.failed.emit(f"Could not open library: {exc}")
+            self._reopen_previous_db(prev_db_path)
+            self._bridge.failed.emit(f"Could not open library: {_friendly_db_error(exc)}")
         finally:
             self._loading_db = False
             self._bridge.library_loading.emit(False)
@@ -374,8 +430,6 @@ class LogicBackend(FingerprintBackend):
         if not folder or not os.path.isdir(folder):
             self._bridge.failed.emit("Selected recordings folder does not exist.")
             return
-        if db_path:
-            self.db_path = db_path
         files = sorted(
             os.path.join(folder, f)
             for f in os.listdir(folder)
@@ -384,10 +438,8 @@ class LogicBackend(FingerprintBackend):
         if not files:
             self._bridge.failed.emit("No .wav or .mp3 files found in the selected folder.")
             return
-        self._songs_folder = folder
-        self._song_paths = files
         self._cancel_event.clear()
-        self._submit(self._build_from_paths_task, files)
+        self._submit(self._build_from_paths_task, files, False, db_path)
 
     def export_library(self, out_path: str) -> None:
         if not out_path:
@@ -408,7 +460,7 @@ class LogicBackend(FingerprintBackend):
                 f"Exported to {os.path.basename(out_path)} ({summary} · {size_mb:.2f} MB)"
             )
         except Exception as exc:
-            self._bridge.failed.emit(str(exc))
+            self._bridge.failed.emit(_friendly_db_error(exc))
 
     def import_library(self, export_path: str, db_path: str) -> None:
         if not export_path or not db_path:
@@ -418,15 +470,11 @@ class LogicBackend(FingerprintBackend):
         self._submit(self._import_task, export_path, db_path)
 
     def _import_task(self, export_path: str, db_path: str) -> None:
+        prev_db_path = self.db_path
         try:
             from logic.database.transfer import import_database
 
-            if self._database is not None and hasattr(self._database, "close"):
-                try:
-                    self._database.close()
-                except Exception:
-                    pass
-                self._database = None
+            self._close_database()
             counts = import_database(export_path, db_path, overwrite=True)
             self._open_db_task(db_path)
             summary = ", ".join(f"{k}: {v}" for k, v in counts.items())
@@ -434,9 +482,11 @@ class LogicBackend(FingerprintBackend):
                 f"Imported {os.path.basename(export_path)} → {os.path.basename(db_path)} ({summary})"
             )
         except Exception as exc:
+            if self._database is None:
+                self._reopen_previous_db(prev_db_path)
             self._loading_db = False
             self._bridge.library_loading.emit(False)
-            self._bridge.failed.emit(str(exc))
+            self._bridge.failed.emit(_friendly_db_error(exc))
 
     def rebuild_library(self, params: Params) -> None:
         if self._song_paths:
@@ -448,7 +498,11 @@ class LogicBackend(FingerprintBackend):
             return
         self.build_from_folder(self._songs_folder)
 
-    def _build_from_paths_task(self, paths: list[str], replace: bool = False) -> None:
+    def _build_from_paths_task(
+        self, paths: list[str], replace: bool = False, db_path: str | None = None
+    ) -> None:
+        prev_song_paths = self._song_paths
+        prev_songs_folder = self._songs_folder
         try:
             _tmp_root()
             abs_paths = [os.path.abspath(p) for p in paths]
@@ -462,9 +516,11 @@ class LogicBackend(FingerprintBackend):
                         seen.add(p)
             parents = {os.path.dirname(p) for p in self._song_paths}
             self._songs_folder = next(iter(parents)) if len(parents) == 1 else None
-            self._index_files_task(abs_paths, replace=replace)
+            self._index_files_task(abs_paths, replace=replace, target_db_path=db_path)
         except Exception as exc:
-            self._bridge.failed.emit(str(exc))
+            self._song_paths = prev_song_paths
+            self._songs_folder = prev_songs_folder
+            self._bridge.failed.emit(_friendly_db_error(exc))
 
     def _build_from_folder_task(
         self, folder: str, cleanup: bool = False, replace: bool = True
@@ -484,24 +540,22 @@ class LogicBackend(FingerprintBackend):
                 with _ACTIVE_TMP_LOCK:
                     _ACTIVE_TMP_DIRS.discard(folder)
 
-    def _index_files_task(self, files: list[str], replace: bool) -> None:
+    def _index_files_task(
+        self, files: list[str], replace: bool, target_db_path: str | None = None
+    ) -> None:
         database = None
+        prev_db_path = self.db_path
+        db_path = target_db_path or self.db_path or "db.sqlite"
         try:
             from logic.audio.preprocessing import load_and_preprocess
             from logic.config import SAMPLE_RATE
             from logic.dsp import stft
             from logic.recognition._deps import TrackDatabase, fingerprint_spectrogram
 
-            db_path = self.db_path or "db.sqlite"
-            if self._database is not None and hasattr(self._database, "close"):
-                try:
-                    self._database.close()
-                except Exception:
-                    pass
-                self._database = None
+            self._close_database()
 
             if replace and os.path.exists(db_path):
-                os.remove(db_path)
+                _remove_with_retry(db_path)
 
             db_parent = os.path.dirname(os.path.abspath(db_path))
             if db_parent:
@@ -573,16 +627,29 @@ class LogicBackend(FingerprintBackend):
         except Exception as exc:
             if database is not None:
                 if not replace:
-                    self._index = database.load_index()
-                    self._database = database
-                    self._songs_cache = self._read_songs_locked()
-                    self._bridge.library_changed.emit()
-                elif hasattr(database, "close"):
                     try:
-                        database.close()
+                        self._index = database.load_index()
+                        self._database = database
+                        self.db_path = db_path
+                        self._songs_cache = self._read_songs_locked()
+                        self._bridge.library_changed.emit()
                     except Exception:
-                        pass
-            self._bridge.failed.emit(str(exc))
+                        if hasattr(database, "close"):
+                            try:
+                                database.close()
+                            except Exception:
+                                pass
+                        self._reopen_previous_db(prev_db_path)
+                else:
+                    if hasattr(database, "close"):
+                        try:
+                            database.close()
+                        except Exception:
+                            pass
+                    self._reopen_previous_db(prev_db_path)
+            else:
+                self._reopen_previous_db(prev_db_path)
+            self._bridge.failed.emit(_friendly_db_error(exc))
 
     def list_songs(self) -> list[SongInfo]:
         return list(self._songs_cache)
@@ -691,5 +758,10 @@ class LogicBackend(FingerprintBackend):
 
     def shutdown(self) -> None:
         self._cancel_event.set()
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        try:
+            fut = self._pool.submit(self._close_database)
+            fut.result(timeout=5.0)
+        except Exception:
+            pass
+        self._pool.shutdown(wait=True, cancel_futures=True)
         _cleanup_all_active_tmp()

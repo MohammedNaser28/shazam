@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QWidget
 
+import gui
 from ..theme import TEXT_MUTED
 from .widgets import render_svg_icon
 
@@ -38,7 +39,8 @@ class TopBar(QWidget):
         layout.addWidget(self._brand)
         layout.addStretch(1)
 
-        for idx, title in enumerate(("Identify", "Library", "Evaluation")):
+        titles = ("Identify", "Library", "Evaluation") if gui.SHOW_EVALUATION else ("Identify", "Library")
+        for idx, title in enumerate(titles):
             btn = QPushButton(title)
             btn.setObjectName("navButton")
             btn.setCheckable(True)

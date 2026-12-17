@@ -8,6 +8,7 @@ import sys
 from PySide6.QtCore import QSettings, QStandardPaths, Qt
 from PySide6.QtWidgets import QApplication
 
+import gui
 from .backend.logic_adapter import LogicBackend
 from .backend.mock import MockBackend, make_sample_spectrogram, make_sample_waveform
 from .models import EvaluationLevel, EvaluationResult, MatchResult, Params
@@ -99,24 +100,25 @@ def _render_screenshots(out_dir: Path) -> None:
     window.grab().save(str(out_dir / "04_Library.png"))
 
     # 5. Evaluation
-    window.switch_page(2)
-    window.evaluation_page.set_result(
-        EvaluationResult(
-            overall_accuracy=0.965,
-            mean_query_time_s=0.44,
-            mean_hash_lookup_us=0.6,
-            levels=[
-                EvaluationLevel("Clean", 1.00),
-                EvaluationLevel("20 dB", 0.99),
-                EvaluationLevel("10 dB", 0.97),
-                EvaluationLevel("5 dB", 0.94),
-                EvaluationLevel("0 dB", 0.90),
-            ],
+    if gui.SHOW_EVALUATION:
+        window.switch_page(2)
+        window.evaluation_page.set_result(
+            EvaluationResult(
+                overall_accuracy=0.965,
+                mean_query_time_s=0.44,
+                mean_hash_lookup_us=0.6,
+                levels=[
+                    EvaluationLevel("Clean", 1.00),
+                    EvaluationLevel("20 dB", 0.99),
+                    EvaluationLevel("10 dB", 0.97),
+                    EvaluationLevel("5 dB", 0.94),
+                    EvaluationLevel("0 dB", 0.90),
+                ],
+            )
         )
-    )
-    window.resize(1100, 760)
-    QApplication.processEvents()
-    window.grab().save(str(out_dir / "05_Evaluation.png"))
+        window.resize(1100, 760)
+        QApplication.processEvents()
+        window.grab().save(str(out_dir / "05_Evaluation.png"))
 
     # 6. Settings dialog
     dlg = SettingsDialog(params, window)
