@@ -18,17 +18,17 @@ from .ui.settings_dialog import SettingsDialog
 
 
 def default_data_dir() -> Path:
-    """Return a writable per-user application data directory for Sonar ID."""
+    """Return a writable per-user application data directory for Shazam."""
     base = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
     root = Path(base) if base else (Path.home() / ".local" / "share")
-    data_dir = root / "SonarID"
+    data_dir = root / "Shazam"
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 
 
 def resolve_default_db_path() -> str:
     """Choose the startup SQLite library path (remembered DB, local DB, or user data dir)."""
-    saved = QSettings("SonarID", "SonarID").value("library/last_db_path", "")
+    saved = QSettings("Shazam", "Shazam").value("library/last_db_path", "")
     if isinstance(saved, str) and saved and os.path.isfile(saved):
         return saved
     if not getattr(sys, "frozen", False) and os.path.isfile("db.sqlite"):
@@ -135,7 +135,7 @@ def run(
     backend_name: str = "logic",
     screenshot_dir: str | None = None,
 ) -> int:
-    """Launch the Sonar ID PySide6 application."""
+    """Launch the Shazam PySide6 application."""
     if screenshot_dir is not None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         backend_name = "mock"
@@ -158,7 +158,7 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="gui", description="Sonar ID audio fingerprinting GUI")
+    parser = argparse.ArgumentParser(prog="gui", description="Shazam audio fingerprinting GUI")
     parser.add_argument("--backend", choices=("logic", "mock"), default="logic")
     parser.add_argument("--db", default=None, help="Path to SQLite fingerprint database")
     parser.add_argument(

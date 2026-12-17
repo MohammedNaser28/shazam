@@ -1,10 +1,13 @@
 import pickle
 import time
-import hashlib
 
 
 class HashTable:
-    """Hash table with chaining and SHA-256 hash function."""
+    """Hash table with chaining and a custom FNV-1a (64-bit) hash function."""
+
+    FNV_OFFSET_BASIS_64 = 0xCBF29CE484222325
+    FNV_PRIME_64 = 0x100000001B3
+    MASK_64 = 0xFFFFFFFFFFFFFFFF
 
     def __init__(self, size=1024):
         self.size = size
@@ -13,9 +16,11 @@ class HashTable:
         self.max_load_factor = 0.75
 
     def _hash(self, key):
-        data = str(key).encode("utf-8")
-        digest = hashlib.sha256(data).digest()
-        return int.from_bytes(digest, "big") % self.size
+        h = self.FNV_OFFSET_BASIS_64
+        for byte in str(key).encode("utf-8"):
+            h ^= byte
+            h = (h * self.FNV_PRIME_64) & self.MASK_64
+        return h % self.size
 
     def insert(self, key, value):
         i = self._hash(key)
@@ -104,3 +109,4 @@ class FingerprintIndex:
     def load(self, path):
         with open(path, "rb") as f:
             self.table = pickle.load(f)
+        self.lookup_times = []

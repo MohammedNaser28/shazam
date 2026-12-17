@@ -152,7 +152,7 @@ def load_wav(wav_path: str) -> tuple[int, np.ndarray]:
     try:
         return _read_wav_stdlib(wav_path)
     except wave.Error:
-        with tempfile.TemporaryDirectory(prefix="sonar_wav_pcm_") as tmp_dir:
+        with tempfile.TemporaryDirectory(prefix="shazam_wav_pcm_") as tmp_dir:
             pcm_path = os.path.join(tmp_dir, "pcm16.wav")
             _convert_with_ffmpeg(wav_path, pcm_path)
             return _read_wav_stdlib(pcm_path)

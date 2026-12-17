@@ -13,5 +13,5 @@ __pycache__/
 build/
 dist/
 packaging/bin/
-packaging/sonar_id.png
-packaging/sonar_id.ico
+packaging/shazam.png
+packaging/shazam.ico

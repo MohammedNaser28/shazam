@@ -1,4 +1,4 @@
-"""Generate clean Sonar ID PNG and multi-size ICO icons using only Python stdlib."""
+"""Generate clean Shazam PNG and multi-size ICO icons using only Python stdlib."""
 from __future__ import annotations
 
 import math
@@ -103,8 +103,8 @@ def _encode_ico(sizes: tuple[int, ...]) -> bytes:
 
 
 def main() -> None:
-    (_OUT_DIR / "sonar_id.png").write_bytes(_encode_png(256))
-    (_OUT_DIR / "sonar_id.ico").write_bytes(_encode_ico((256, 64, 48, 32, 16)))
+    (_OUT_DIR / "shazam.png").write_bytes(_encode_png(256))
+    (_OUT_DIR / "shazam.ico").write_bytes(_encode_ico((256, 64, 48, 32, 16)))
 
 
 if __name__ == "__main__":

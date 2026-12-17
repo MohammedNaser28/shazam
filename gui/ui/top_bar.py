@@ -1,4 +1,4 @@
-"""Top navigation bar for Sonar ID."""
+"""Top navigation bar for Shazam."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -25,7 +25,7 @@ class TopBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._brand = QLabel("Sonar ID")
+        self._brand = QLabel("Shazam")
         self._brand.setObjectName("appBrand")
         self._brand.setMinimumHeight(44)
 

@@ -74,9 +74,9 @@ jobs:
 
       - name: Build Windows application bundle
         run: |
-          pyinstaller --noconfirm packaging/sonar_id.spec
-          if (-not (Test-Path "dist/SonarID/SonarID.exe")) {
-            throw "Expected dist/SonarID/SonarID.exe was not generated."
+          pyinstaller --noconfirm packaging/shazam.spec
+          if (-not (Test-Path "dist/Shazam/Shazam.exe")) {
+            throw "Expected dist/Shazam/Shazam.exe was not generated."
           }
 
       - name: Build Windows Setup installer (Inno Setup)
@@ -96,16 +96,16 @@ jobs:
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $ver = $env:GITHUB_REF_NAME.TrimStart("v")
           }
-          & $iscc "/DAppVersion=$ver" "packaging\windows\sonar_id.iss"
-          if (-not (Test-Path "dist/SonarID-Setup-win64.exe")) {
-            throw "Expected dist/SonarID-Setup-win64.exe was not generated."
+          & $iscc "/DAppVersion=$ver" "packaging\windows\shazam.iss"
+          if (-not (Test-Path "dist/Shazam-Setup-win64.exe")) {
+            throw "Expected dist/Shazam-Setup-win64.exe was not generated."
           }
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: SonarID-Setup-win64
-          path: dist/SonarID-Setup-win64.exe
+          name: Shazam-Setup-win64
+          path: dist/Shazam-Setup-win64.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -138,15 +138,15 @@ jobs:
 
       - name: Build Linux AppImage
         run: |
-          pyinstaller --noconfirm packaging/sonar_id.spec
+          pyinstaller --noconfirm packaging/shazam.spec
           bash packaging/linux/build_appimage.sh
-          test -x dist/SonarID-x86_64.AppImage
+          test -x dist/Shazam-x86_64.AppImage
 
       - name: Upload Linux AppImage
         uses: actions/upload-artifact@v4
         with:
-          name: SonarID-x86_64-AppImage
-          path: dist/SonarID-x86_64.AppImage
+          name: Shazam-x86_64-AppImage
+          path: dist/Shazam-x86_64.AppImage
 
   release:
     needs: [lint-and-test, build-windows, build-linux]

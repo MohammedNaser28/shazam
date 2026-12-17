@@ -1,6 +1,7 @@
 """Library page: header, build progress panel, headerless 56px song list, and rebuild notice."""
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 import sys
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, QStandardPaths, Qt, Signal
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QStyledItemDelegate,
@@ -120,8 +122,8 @@ class LibraryPage(QWidget):
     addSongsRequested = Signal(list)
     openLibraryRequested = Signal(str)
     buildFolderRequested = Signal(str, str)
-    exportLibraryRequested = Signal(str)
-    importLibraryRequested = Signal(str, str)
+    backupDatabaseRequested = Signal(str)
+    restoreDatabaseRequested = Signal(str)
     rebuildRequested = Signal()
 
     def __init__(self, parent=None):
@@ -129,6 +131,7 @@ class LibraryPage(QWidget):
         self._songs: list[SongInfo] = []
         self._total_hashes: int | None = None
         self._db_name: str | None = None
+        self._db_path: str | None = None
         self._building = False
         self._loading = False
         self._needs_rebuild = False
@@ -154,16 +157,16 @@ class LibraryPage(QWidget):
         self.btn_open.setCursor(Qt.PointingHandCursor)
         self.btn_open.clicked.connect(self._on_open_clicked)
 
-        self.btn_import = QPushButton("Import…")
-        self.btn_import.setAccessibleName("Import library from export archive")
-        self.btn_import.setCursor(Qt.PointingHandCursor)
-        self.btn_import.clicked.connect(self._on_import_clicked)
+        self.btn_backup = QPushButton("Backup Database…")
+        self.btn_backup.setAccessibleName("Back up library database to SQLite file")
+        self.btn_backup.setCursor(Qt.PointingHandCursor)
+        self.btn_backup.setEnabled(False)
+        self.btn_backup.clicked.connect(self._on_backup_clicked)
 
-        self.btn_export = QPushButton("Export…")
-        self.btn_export.setAccessibleName("Export library to portable archive")
-        self.btn_export.setCursor(Qt.PointingHandCursor)
-        self.btn_export.setEnabled(False)
-        self.btn_export.clicked.connect(self._on_export_clicked)
+        self.btn_restore = QPushButton("Restore Database…")
+        self.btn_restore.setAccessibleName("Restore library database from SQLite backup")
+        self.btn_restore.setCursor(Qt.PointingHandCursor)
+        self.btn_restore.clicked.connect(self._on_restore_clicked)
 
         self.btn_build_folder = QPushButton("Build folder…")
         self.btn_build_folder.setAccessibleName("Build library from folder")
@@ -177,8 +180,8 @@ class LibraryPage(QWidget):
 
         header.addLayout(title_col, 1)
         header.addWidget(self.btn_open, 0, Qt.AlignBottom)
-        header.addWidget(self.btn_import, 0, Qt.AlignBottom)
-        header.addWidget(self.btn_export, 0, Qt.AlignBottom)
+        header.addWidget(self.btn_backup, 0, Qt.AlignBottom)
+        header.addWidget(self.btn_restore, 0, Qt.AlignBottom)
         header.addWidget(self.btn_build_folder, 0, Qt.AlignBottom)
         header.addWidget(self.btn_add, 0, Qt.AlignBottom)
         root.addLayout(header)
@@ -297,10 +300,10 @@ class LibraryPage(QWidget):
         self.btn_open_empty.setCursor(Qt.PointingHandCursor)
         self.btn_open_empty.clicked.connect(self._on_open_clicked)
 
-        self.btn_import_empty = QPushButton("Import…")
-        self.btn_import_empty.setAccessibleName("Import library from export archive")
-        self.btn_import_empty.setCursor(Qt.PointingHandCursor)
-        self.btn_import_empty.clicked.connect(self._on_import_clicked)
+        self.btn_restore_empty = QPushButton("Restore Database…")
+        self.btn_restore_empty.setAccessibleName("Restore library database from SQLite backup")
+        self.btn_restore_empty.setCursor(Qt.PointingHandCursor)
+        self.btn_restore_empty.clicked.connect(self._on_restore_clicked)
 
         self.btn_add_empty = QPushButton("Add songs")
         self.btn_add_empty.setAccessibleName("Add songs to empty library")
@@ -308,7 +311,7 @@ class LibraryPage(QWidget):
         self.btn_add_empty.clicked.connect(self._on_add_clicked)
 
         empty_btns.addWidget(self.btn_open_empty)
-        empty_btns.addWidget(self.btn_import_empty)
+        empty_btns.addWidget(self.btn_restore_empty)
         empty_btns.addWidget(self.btn_add_empty)
 
         c_layout.addWidget(title)
@@ -366,7 +369,7 @@ class LibraryPage(QWidget):
         if not getattr(sys, "frozen", False):
             return "db.sqlite"
         base = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
-        data_dir = (Path(base) if base else (Path.home() / ".local" / "share")) / "SonarID"
+        data_dir = (Path(base) if base else (Path.home() / ".local" / "share")) / "Shazam"
         data_dir.mkdir(parents=True, exist_ok=True)
         return str(data_dir / "db.sqlite")
 
@@ -380,47 +383,65 @@ class LibraryPage(QWidget):
         if db_path:
             self.buildFolderRequested.emit(folder, db_path)
 
-    def _on_export_clicked(self) -> None:
-        default_export = "db_export.sql"
+    def _default_backup_path(self) -> str:
+        stem = Path(self._db_name).stem if self._db_name else "db"
+        filename = f"{stem}_backup_{date.today().isoformat()}.sqlite"
         if getattr(sys, "frozen", False):
             docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
-            default_export = str((Path(docs) if docs else Path.home()) / "db_export.sql")
-        out_path, _ = QFileDialog.getSaveFileName(
-            self, "Export library database", default_export, "SQL Export (*.sql *.sql.gz)"
-        )
-        if out_path:
-            self.status_label.hide()
-            self.error_label.hide()
-            self.exportLibraryRequested.emit(out_path)
+            return str((Path(docs) if docs else Path.home()) / filename)
+        if self._db_path:
+            return str(Path(self._db_path).resolve().parent / filename)
+        return filename
 
-    def _on_import_clicked(self) -> None:
-        export_path, _ = QFileDialog.getOpenFileName(
-            self, "Import library database", "", "SQL Export (*.sql *.sql.gz)"
+    def _on_backup_clicked(self) -> None:
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Backup database", self._default_backup_path(), "SQLite (*.sqlite *.db)"
         )
-        if not export_path:
+        if not out_path:
             return
-        db_path, _ = QFileDialog.getSaveFileName(
-            self, "Save imported SQLite database as", self._default_save_db_path(), "SQLite (*.sqlite *.db)"
+        if self._db_path:
+            from logic.database.database import _same_file_path
+
+            if _same_file_path(out_path, self._db_path):
+                self.show_error("Backup destination cannot overwrite the currently opened database.")
+                return
+        self.status_label.hide()
+        self.error_label.hide()
+        self.backupDatabaseRequested.emit(out_path)
+
+    def _on_restore_clicked(self) -> None:
+        backup_path, _ = QFileDialog.getOpenFileName(
+            self, "Restore database from backup", "", "SQLite (*.sqlite *.db)"
         )
-        if db_path:
-            self.status_label.hide()
-            self.error_label.hide()
-            self.importLibraryRequested.emit(export_path, db_path)
+        if not backup_path:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Restore Database",
+            f"Replace the currently opened library database with '{Path(backup_path).name}'?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self.status_label.hide()
+        self.error_label.hide()
+        self.restoreDatabaseRequested.emit(backup_path)
 
     def _sync_buttons(self) -> None:
         enabled = not (self._loading or self._building)
         for btn in (
             self.btn_open,
-            self.btn_import,
+            self.btn_restore,
             self.btn_build_folder,
             self.btn_add,
             self.btn_open_empty,
-            self.btn_import_empty,
+            self.btn_restore_empty,
             self.btn_add_empty,
             self.btn_rebuild,
         ):
             btn.setEnabled(enabled)
-        self.btn_export.setEnabled(enabled and len(self._songs) > 0)
+        self.btn_backup.setEnabled(enabled and (len(self._songs) > 0 or bool(self._db_name)))
 
     def _update_subtitle(self) -> None:
         if self._loading:
@@ -446,10 +467,12 @@ class LibraryPage(QWidget):
         total_hashes: int | None = None,
         shown_count: int | None = None,
         db_name: str | None = None,
+        db_path: str | None = None,
     ) -> None:
         self._songs = list(songs)
         self._total_hashes = total_hashes
         self._db_name = db_name
+        self._db_path = db_path
         n = len(self._songs)
 
         self._update_subtitle()
