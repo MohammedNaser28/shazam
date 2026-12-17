@@ -303,6 +303,13 @@ class MockBackend(FingerprintBackend):
     def build_from_folder(self, folder: str, db_path: str | None = None) -> None:
         self.rebuild_library(Params())
 
+    def backup_database(self, out_path: str) -> None:
+        self.backup_done.emit(f"Backup saved to {os.path.basename(out_path)}")
+
+    def restore_database(self, backup_path: str, db_path: str | None = None) -> None:
+        self.library_changed.emit()
+        self.backup_done.emit(f"Restored library from {os.path.basename(backup_path)}")
+
     def total_hashes(self) -> int | None:
         if self._total_hashes_override is not None and len(self._songs) == 50:
             return self._total_hashes_override

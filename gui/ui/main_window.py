@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
         self.library_page.addSongsRequested.connect(self._on_add_songs_requested)
         self.library_page.openLibraryRequested.connect(self._on_open_library_requested)
         self.library_page.buildFolderRequested.connect(self._on_build_folder_requested)
+        self.library_page.backupDatabaseRequested.connect(self._on_backup_database_requested)
+        self.library_page.restoreDatabaseRequested.connect(self._on_restore_database_requested)
         self.library_page.rebuildRequested.connect(self._on_rebuild_requested)
 
         self.evaluation_page.runRequested.connect(self._on_run_evaluation)
@@ -98,6 +100,7 @@ class MainWindow(QMainWindow):
         self.backend.identified.connect(self._on_identified)
         self.backend.library_changed.connect(self._on_library_changed)
         self.backend.library_loading.connect(self._on_library_loading)
+        self.backend.backup_done.connect(self._on_backup_done)
         self.backend.evaluation_done.connect(self._on_evaluation_done)
         self.backend.failed.connect(self._on_backend_failed)
 
@@ -112,7 +115,10 @@ class MainWindow(QMainWindow):
         db_path = getattr(self.backend, "db_path", None)
         db_name = Path(db_path).name if db_path else None
         self.library_page.set_songs(
-            songs, total_hashes=self.backend.total_hashes(), db_name=db_name
+            songs,
+            total_hashes=self.backend.total_hashes(),
+            db_name=db_name,
+            db_path=db_path,
         )
         self.identify_page.set_library_size(len(songs))
 
@@ -142,6 +148,14 @@ class MainWindow(QMainWindow):
         self._active_op = "build"
         self.library_page.set_building(True)
         self.backend.build_from_folder(folder, db_path)
+
+    def _on_backup_database_requested(self, out_path: str) -> None:
+        self._active_op = "library"
+        self.backend.backup_database(out_path)
+
+    def _on_restore_database_requested(self, backup_path: str) -> None:
+        self._active_op = "library"
+        self.backend.restore_database(backup_path)
 
     def _on_library_loading(self, loading: bool) -> None:
         self.library_page.set_loading(loading)
@@ -188,6 +202,11 @@ class MainWindow(QMainWindow):
                     "library/last_db_path", os.path.abspath(db_path)
                 )
         self.refresh_library()
+
+    def _on_backup_done(self, message: str) -> None:
+        if self._active_op == "library":
+            self._active_op = None
+        self.library_page.show_status(message)
 
     def _on_evaluation_done(self, result) -> None:
         if self._active_op == "eval":

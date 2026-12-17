@@ -150,6 +150,7 @@ class _Bridge(QObject):
     failed = Signal(str)
     library_changed = Signal()
     library_loading = Signal(bool)
+    backup_done = Signal(str)
     evaluation_done = Signal(object)
 
 
@@ -182,6 +183,7 @@ class LogicBackend(FingerprintBackend):
         self._bridge.failed.connect(self.failed)
         self._bridge.library_changed.connect(self.library_changed)
         self._bridge.library_loading.connect(self.library_loading)
+        self._bridge.backup_done.connect(self.backup_done)
         self._bridge.evaluation_done.connect(self.evaluation_done)
 
         if self.db_path and os.path.exists(self.db_path):
@@ -438,6 +440,60 @@ class LogicBackend(FingerprintBackend):
             return
         self._cancel_event.clear()
         self._submit(self._build_from_paths_task, files, False, db_path)
+
+    def backup_database(self, out_path: str) -> None:
+        if not out_path:
+            return
+        self._submit(self._backup_task, out_path)
+
+    def _backup_task(self, out_path: str) -> None:
+        try:
+            from logic.database.database import backup_sqlite_database
+
+            if not self.db_path or (not os.path.isfile(self.db_path) and self._database is None):
+                self._bridge.failed.emit("No library database is open to back up.")
+                return
+            db_inner = getattr(self._database, "db", None)
+            source_conn = getattr(db_inner, "conn", None)
+            backup_sqlite_database(self.db_path, out_path, source_conn=source_conn)
+            self._bridge.backup_done.emit(f"Backup saved to {os.path.basename(out_path)}")
+        except Exception as exc:
+            self._bridge.failed.emit(_friendly_db_error(exc))
+
+    def restore_database(self, backup_path: str, db_path: str | None = None) -> None:
+        if not backup_path:
+            return
+        self._loading_db = True
+        self._bridge.library_loading.emit(True)
+        self._submit(self._restore_task, backup_path, db_path)
+
+    def _restore_task(self, backup_path: str, db_path: str | None = None) -> None:
+        prev_db_path = self.db_path
+        target_path = db_path or self.db_path or "db.sqlite"
+        try:
+            from logic.database.database import (
+                _same_file_path,
+                restore_sqlite_database,
+                validate_sqlite_backup,
+            )
+
+            validate_sqlite_backup(backup_path)
+            if _same_file_path(backup_path, target_path):
+                raise ValueError("Selected backup file is already the active database.")
+
+            self._close_database()
+            restore_sqlite_database(backup_path, target_path)
+            self._open_db_task(target_path)
+            if self._database is not None:
+                self._bridge.backup_done.emit(
+                    f"Restored library from {os.path.basename(backup_path)}"
+                )
+        except Exception as exc:
+            if self._database is None:
+                self._reopen_previous_db(prev_db_path)
+            self._loading_db = False
+            self._bridge.library_loading.emit(False)
+            self._bridge.failed.emit(_friendly_db_error(exc))
 
     def rebuild_library(self, params: Params) -> None:
         if self._song_paths:

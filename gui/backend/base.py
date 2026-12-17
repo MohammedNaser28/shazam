@@ -16,6 +16,7 @@ class FingerprintBackend(QObject):
     failed = Signal(str)
     library_changed = Signal()
     library_loading = Signal(bool)
+    backup_done = Signal(str)
     evaluation_done = Signal(object)     # EvaluationResult
 
     def load_preview(self, path: str) -> AudioPreview | None:
@@ -46,6 +47,14 @@ class FingerprintBackend(QObject):
 
     def build_from_folder(self, folder: str, db_path: str | None = None) -> None:
         """Build a fingerprint database from all audio files in folder asynchronously."""
+        raise NotImplementedError
+
+    def backup_database(self, out_path: str) -> None:
+        """Back up the active SQLite database to out_path asynchronously."""
+        raise NotImplementedError
+
+    def restore_database(self, backup_path: str, db_path: str | None = None) -> None:
+        """Restore a SQLite backup file into the active database asynchronously."""
         raise NotImplementedError
 
     def rebuild_library(self, params: Params) -> None:
